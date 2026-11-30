@@ -736,3 +736,10 @@ func TestChangesRequestedNoteDoesNotClaimUnresolvedFeedback(t *testing.T) {
 		t.Errorf("cell = %q", got)
 	}
 }
+
+func TestCompanionTextFlattensNewlines(t *testing.T) {
+	got := companionText("awaiting external merge\nreview. | ok")
+	if want := `awaiting external merge review. \| ok`; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

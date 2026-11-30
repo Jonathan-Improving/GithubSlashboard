@@ -494,7 +494,7 @@ func actionNeededCell(p model.PR) string {
 			marker = markBackForth
 		}
 	}
-	note := p.Companion
+	note := companionText(p.Companion)
 	if note == "" {
 		note = "action needed"
 	}
@@ -541,7 +541,7 @@ func actionNeededCell(p model.PR) string {
 // the inferred companion, with the unavailable marker and unverified flag. The
 // model-inferred emoji prefixes the note when present.
 func noteCell(p model.PR) string {
-	note := p.Companion
+	note := companionText(p.Companion)
 	if note == "" {
 		note = unavailableNote
 	} else {
@@ -717,4 +717,12 @@ func sortTerminalRows(rows []model.PR) {
 // escapePipes escapes table-breaking pipe characters in cell text.
 func escapePipes(s string) string {
 	return strings.ReplaceAll(s, "|", "\\|")
+}
+
+// companionText flattens the model's free-text note into a single table-safe
+// line: any run of whitespace (including raw newlines, which would otherwise
+// end the Markdown row and spill the tail into a row of its own) becomes one
+// space, and pipes are escaped.
+func companionText(s string) string {
+	return escapePipes(strings.Join(strings.Fields(s), " "))
 }

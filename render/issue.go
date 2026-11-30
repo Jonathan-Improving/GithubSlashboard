@@ -159,7 +159,7 @@ func issueOutcome(i model.Issue) string {
 // action, which is a fact rather than a failure and so carries no unavailable
 // marker (TDD 8.3).
 func issueStatusCell(i model.Issue) string {
-	note := i.Companion
+	note := companionText(i.Companion)
 	if note == "" {
 		// No note: either nothing was judged (zero-comment issue) or judgment
 		// failed. Render the disposition itself so the row reads as a fact.
@@ -216,7 +216,7 @@ func issueActionLabel(a model.IssueAction) string {
 // closed issue is expected (nothing was judged), so it renders as a dash rather
 // than the unavailable marker, which would read as a failure.
 func issueNoteCell(i model.Issue) string {
-	note := i.Companion
+	note := companionText(i.Companion)
 	if note == "" {
 		note = "—"
 	} else {

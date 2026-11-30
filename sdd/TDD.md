@@ -237,6 +237,13 @@ reference them by name.
 - **When** rendered
 - **Then** it appears verbatim in the header
 
+### 3.4a A model-written note renders on one table line
+- **Given** a PR or issue whose model-written note spans several lines or
+  contains table-breaking characters
+- **When** rendered
+- **Then** the note appears whole inside its own cell on a single table row,
+  never spilling part of itself into a row of its own
+
 ### 3.5 Elevated priority is visible
 - **Given** a PR whose priority is elevated
 - **When** rendered
