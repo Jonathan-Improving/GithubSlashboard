@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	gh "github.com/google/go-github/v66/github"
 
@@ -195,5 +197,58 @@ func TestFetchTrackedRestampsRoleOnCarriedTerminal(t *testing.T) {
 	}
 	if got.GitHubState != model.GitHubStateMerged {
 		t.Errorf("carried terminal GitHubState must be restored to merged, got %v", got.GitHubState)
+	}
+}
+
+// incompleteThen serves `incomplete` incomplete pages, then a complete one,
+// counting every request it receives.
+func incompleteThen(incomplete int, hits *int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		*hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(searchIssuesResponse(*hits <= incomplete, 295)))
+	}
+}
+
+// TDD 1.2a: a transient incomplete page is re-asked and the run proceeds.
+func TestSearchPRsRetriesIncompletePageThenSucceeds(t *testing.T) {
+	var hits int
+	ts := httptest.NewServer(incompleteThen(1, &hits))
+	defer ts.Close()
+
+	c := newTestSearchClient(t, ts)
+	c.searchRetry = IncompleteSearchPolicy{Retries: 1}
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+	prs, err := c.searchPRs(t.Context(), "is:pr author:test-operator", model.RoleSubmitter)
+	if err != nil || len(prs) != 1 || hits != 2 {
+		t.Fatalf("want 1 PR after 2 requests, got prs=%d hits=%d err=%v", len(prs), hits, err)
+	}
+}
+
+// A search still incomplete after the last retry aborts; no partial set leaks.
+func TestSearchPRsGivesUpWhenStillIncomplete(t *testing.T) {
+	var hits int
+	ts := httptest.NewServer(incompleteThen(100, &hits))
+	defer ts.Close()
+
+	c := newTestSearchClient(t, ts)
+	c.searchRetry = IncompleteSearchPolicy{Retries: 2}
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+	prs, err := c.searchPRs(t.Context(), "is:pr author:test-operator", model.RoleSubmitter)
+	if err == nil || prs != nil || hits != 3 {
+		t.Fatalf("want error after 3 requests and no PRs, got prs=%v hits=%d err=%v", prs, hits, err)
+	}
+}
+
+// Retries 0 means one attempt and give up, as before.
+func TestSearchPRsZeroRetriesTriesOnce(t *testing.T) {
+	var hits int
+	ts := httptest.NewServer(incompleteThen(100, &hits))
+	defer ts.Close()
+
+	c := newTestSearchClient(t, ts)
+	c.searchRetry = IncompleteSearchPolicy{Retries: 0}
+	if _, err := c.searchPRs(t.Context(), "is:pr author:test-operator", model.RoleSubmitter); err == nil || hits != 1 {
+		t.Fatalf("want error after exactly 1 request, got hits=%d err=%v", hits, err)
 	}
 }

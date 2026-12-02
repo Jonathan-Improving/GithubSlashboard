@@ -45,7 +45,12 @@ open PR — the current CI/check-run outcome on its head commit plus its
 unresolved review threads and overall review decision, and composes
 them into one chronological event trail per PR. Everything is fetched over REST
 except review-thread resolution state, which GitHub exposes only via GraphQL; a
-read-only GraphQL query rides the same authenticated transport. Nothing crosses
+read-only GraphQL query rides the same authenticated transport, which also paces
+requests and waits out a throttle (a secondary rate limit or exhausted quota) by
+the server's requested delay, retrying a bounded number of times before the run
+aborts. A search page GitHub answers as incomplete (a server-side
+timeout) is likewise re-asked a configured number of times, and a still-partial
+result is never used. Nothing crosses
 this boundary in the write direction — the read-only guarantee (TDD 1.3) is an
 architectural invariant, enforced by the acquisition layer exposing no mutating
 call. To avoid

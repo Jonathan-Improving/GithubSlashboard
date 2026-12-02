@@ -8,7 +8,7 @@ change in front of you.
 
 | # | Functional area | Rubrics |
 |---|-----------------|---------|
-| 1 | GitHub data acquisition | 1.1 – 1.6 |
+| 1 | GitHub data acquisition | 1.1 – 1.7 |
 | 2 | YAML store (source of truth) | 2.1 – 2.6 |
 | 3 | Markdown rendering (pure sink) | 3.1 – 3.7 |
 | 4 | Status classification | 4.1 – 4.14, 4.7a, 4.13a |
@@ -28,6 +28,13 @@ reference them by name.
 - **`llm_retry_cap`** — max self-correcting LLM *re-invocations* (retries) after the
   first attempt before the row is marked unverified. Default 2 — i.e. 3 total
   attempts: one initial call plus two retries.
+- **`github_rate_limit_retries` / `github_rate_limit_max_wait` / `github_request_spacing`** —
+  how many times a throttled GitHub request is retried (default 3), the longest
+  single throttle wait honoured (default 5 minutes), and the minimum gap between
+  consecutive GitHub requests (default 250 ms).
+- **`github_incomplete_search_retries` / `github_incomplete_search_pause`** — how many
+  times an incomplete search page is re-asked before aborting (default 1; 0 = no
+  retry), and the wait between attempts (default 5 seconds).
 - **`stale_age_threshold`** — duration of no activity after which a PR is Stale.
 - **`issue_stale_age_threshold`** — duration of no activity after which an *issue*
   is Stale. Distinct from the PR threshold because issues legitimately sit idle far
@@ -68,6 +75,9 @@ reference them by name.
   itself, and — before this guard — would then be picked up by a later,
   complete `reviewed-by:` page instead and persisted with the wrong role, with
   no error anywhere in the run's own logs to explain why
+- **And** the tool first retries that search a bounded number of times, and aborts
+  only if it is still incomplete after the last retry; a retry count of 0 means no
+  retry — one attempt, then give up
 
 ### 1.3 Read-only guarantee
 - **Given** any operation the tool performs
@@ -111,6 +121,13 @@ reference them by name.
   is the only signal that distinguishes "approved and done" from "approved with
   comments still open"; a fully resolved PR contributes no thread event, and
   terminal PRs are not queried
+
+### 1.7 A throttled GitHub request is waited out, not fatal
+- **Given** GitHub throttles a request during acquisition
+- **When** the throttle states how long to wait, within the configured cap
+- **Then** the tool waits that long and retries, up to the configured retry count,
+  and aborts non-destructively (1.2) only if the throttle persists or asks for
+  longer than the cap
 
 ---
 

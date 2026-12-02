@@ -106,12 +106,9 @@ func (c *Client) searchIssues(ctx context.Context, query string, role model.Issu
 	opts := &gh.SearchOptions{ListOptions: gh.ListOptions{PerPage: 100}}
 	var out []model.Issue
 	for {
-		res, resp, err := c.rest.Search.Issues(ctx, query, opts)
+		res, resp, err := c.searchPage(ctx, query, opts)
 		if err != nil {
 			return nil, err
-		}
-		if res.GetIncompleteResults() {
-			return nil, fmt.Errorf("search %q returned incomplete results (GitHub search timeout) — aborting rather than persisting a partial match set", query)
 		}
 		for _, issue := range res.Issues {
 			if issue.PullRequestLinks != nil {

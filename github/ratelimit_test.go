@@ -1,0 +1,125 @@
+package github
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+type scripted struct {
+	resps []*http.Response
+	calls int
+}
+
+func (s *scripted) RoundTrip(*http.Request) (*http.Response, error) {
+	i := s.calls
+	if i >= len(s.resps) {
+		i = len(s.resps) - 1
+	}
+	s.calls++
+	return s.resps[i], nil
+}
+
+func resp(code int, body string, hdr map[string]string) *http.Response {
+	h := http.Header{}
+	for k, v := range hdr {
+		h.Set(k, v)
+	}
+	return &http.Response{StatusCode: code, Header: h, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func harness(next http.RoundTripper, p RateLimitPolicy) (*throttleTransport, *[]time.Duration) {
+	tt := newThrottleTransport(next, p, nil)
+	var slept []time.Duration
+	tt.sleep = func(_ context.Context, d time.Duration) error {
+		if d > 0 {
+			slept = append(slept, d)
+		}
+		return nil
+	}
+	return tt, &slept
+}
+
+func get() *http.Request {
+	r, _ := http.NewRequest(http.MethodGet, "https://api.github.com/x", nil)
+	return r
+}
+
+// TDD 1.7: a secondary limit with Retry-After is waited out and retried.
+func TestThrottleRetriesAfterRetryAfter(t *testing.T) {
+	s := &scripted{resps: []*http.Response{
+		resp(403, "You have exceeded a secondary rate limit", map[string]string{"Retry-After": "7"}),
+		resp(200, "ok", nil),
+	}}
+	tt, slept := harness(s, RateLimitPolicy{Retries: 2, MaxWait: time.Minute})
+	got, err := tt.RoundTrip(get())
+	if err != nil || got.StatusCode != 200 {
+		t.Fatalf("want 200, got %v %v", got, err)
+	}
+	if len(*slept) != 1 || (*slept)[0] != 7*time.Second {
+		t.Fatalf("want one 7s wait, got %v", *slept)
+	}
+}
+
+// A bare 403 whose body names the secondary limit waits GitHub's one-minute floor.
+func TestThrottleBare403SecondaryMessage(t *testing.T) {
+	s := &scripted{resps: []*http.Response{
+		resp(403, "You have exceeded a secondary rate limit.", nil),
+		resp(200, "ok", nil),
+	}}
+	tt, slept := harness(s, RateLimitPolicy{Retries: 1, MaxWait: 5 * time.Minute})
+	if got, _ := tt.RoundTrip(get()); got.StatusCode != 200 {
+		t.Fatalf("want 200, got %d", got.StatusCode)
+	}
+	if len(*slept) != 1 || (*slept)[0] != time.Minute {
+		t.Fatalf("want one 1m wait, got %v", *slept)
+	}
+}
+
+// An ordinary 403 (permissions) is never retried.
+func TestThrottleIgnoresPlain403(t *testing.T) {
+	s := &scripted{resps: []*http.Response{resp(403, "Resource not accessible", nil)}}
+	tt, slept := harness(s, RateLimitPolicy{Retries: 3, MaxWait: time.Minute})
+	got, _ := tt.RoundTrip(get())
+	body, _ := io.ReadAll(got.Body)
+	if got.StatusCode != 403 || s.calls != 1 || len(*slept) != 0 || string(body) != "Resource not accessible" {
+		t.Fatalf("plain 403 mishandled: code=%d calls=%d slept=%v body=%q", got.StatusCode, s.calls, *slept, body)
+	}
+}
+
+// Retries are bounded; the final throttle is surfaced for the caller to abort on.
+func TestThrottleGivesUpAfterRetries(t *testing.T) {
+	th := func() *http.Response { return resp(429, "", map[string]string{"Retry-After": "1"}) }
+	s := &scripted{resps: []*http.Response{th(), th(), th()}}
+	tt, _ := harness(s, RateLimitPolicy{Retries: 2, MaxWait: time.Minute})
+	got, _ := tt.RoundTrip(get())
+	if got.StatusCode != 429 || s.calls != 3 {
+		t.Fatalf("want 429 after 3 attempts, got %d after %d", got.StatusCode, s.calls)
+	}
+}
+
+// A wait beyond MaxWait aborts immediately rather than stalling a scheduled run.
+func TestThrottleWaitOverCapNotHonoured(t *testing.T) {
+	s := &scripted{resps: []*http.Response{resp(403, "", map[string]string{"Retry-After": "3600"})}}
+	tt, slept := harness(s, RateLimitPolicy{Retries: 3, MaxWait: time.Minute})
+	got, _ := tt.RoundTrip(get())
+	if got.StatusCode != 403 || s.calls != 1 || len(*slept) != 0 {
+		t.Fatalf("over-cap wait mishandled: %d calls=%d slept=%v", got.StatusCode, s.calls, *slept)
+	}
+}
+
+// Requests are spaced by the configured gap.
+func TestThrottleSpacesRequests(t *testing.T) {
+	s := &scripted{resps: []*http.Response{resp(200, "", nil)}}
+	tt, slept := harness(s, RateLimitPolicy{Spacing: 250 * time.Millisecond})
+	fixed := time.Unix(1000, 0)
+	tt.now = func() time.Time { return fixed }
+	_, _ = tt.RoundTrip(get())
+	_, _ = tt.RoundTrip(get())
+	if len(*slept) != 1 || (*slept)[0] != 250*time.Millisecond {
+		t.Fatalf("want one 250ms spacing wait, got %v", *slept)
+	}
+}

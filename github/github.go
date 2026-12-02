@@ -29,14 +29,22 @@ type Client struct {
 	rest  *gh.Client
 	http  *http.Client
 	login string
+
+	// searchRetry governs re-asking for a search page GitHub reports as
+	// incomplete (TDD 1.2a). The zero value retries nothing.
+	searchRetry IncompleteSearchPolicy
+	sleep       func(ctx context.Context, d time.Duration) error
 }
 
 // NewClient builds an authenticated read-only client from a bearer token and
 // resolves the authenticated operator's login (used to scope authored vs.
 // review-requested queries).
-func NewClient(ctx context.Context, token string) (*Client, error) {
+func NewClient(ctx context.Context, token string, policy RateLimitPolicy, search IncompleteSearchPolicy, log *slog.Logger) (*Client, error) {
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
-	httpClient := oauth2.NewClient(ctx, ts)
+	// The throttle sits outside the auth transport so a replayed request is
+	// re-authenticated, and every request (REST and GraphQL) shares one pacing.
+	httpClient := &http.Client{Transport: newThrottleTransport(
+		&oauth2.Transport{Source: ts, Base: http.DefaultTransport}, policy, log)}
 	rest := gh.NewClient(httpClient)
 
 	user, _, err := rest.Users.Get(ctx, "")
@@ -46,7 +54,7 @@ func NewClient(ctx context.Context, token string) (*Client, error) {
 	if user.Login == nil {
 		return nil, fmt.Errorf("authenticated user has no login")
 	}
-	return &Client{rest: rest, http: httpClient, login: user.GetLogin()}, nil
+	return &Client{rest: rest, http: httpClient, login: user.GetLogin(), searchRetry: search}, nil
 }
 
 // Login returns the authenticated operator's login.
@@ -262,12 +270,9 @@ func (c *Client) searchPRs(ctx context.Context, query string, role model.Role) (
 	opts := &gh.SearchOptions{ListOptions: gh.ListOptions{PerPage: 100}}
 	var out []model.PR
 	for {
-		res, resp, err := c.rest.Search.Issues(ctx, query, opts)
+		res, resp, err := c.searchPage(ctx, query, opts)
 		if err != nil {
 			return nil, err
-		}
-		if res.GetIncompleteResults() {
-			return nil, fmt.Errorf("search %q returned incomplete results (GitHub search timeout) — aborting rather than persisting a partial match set", query)
 		}
 		for _, issue := range res.Issues {
 			if issue.PullRequestLinks == nil {

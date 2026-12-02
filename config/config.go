@@ -87,6 +87,29 @@ const (
 	// so fan-out applies to one-shot providers; see ClassifyWorkers use.
 	DefaultClassifyWorkers = 4
 
+	// DefaultGitHubRateLimitRetries is how many times a GitHub request that was
+	// throttled (secondary rate limit, or primary quota exhausted) is retried
+	// after waiting out the server's Retry-After before the run aborts.
+	DefaultGitHubRateLimitRetries = 3
+
+	// DefaultGitHubRateLimitMaxWait caps a single throttle wait. A server-asked
+	// delay longer than this aborts the run (TDD 1.2) instead of stalling an
+	// unattended schedule.
+	DefaultGitHubRateLimitMaxWait = 5 * time.Minute
+
+	// DefaultGitHubIncompleteSearchRetries is how many times a search page
+	// GitHub reports as incomplete (a server-side timeout) is re-asked before
+	// the run aborts (TDD 1.2a). 0 disables the retry: try once, then give up.
+	DefaultGitHubIncompleteSearchRetries = 1
+
+	// DefaultGitHubIncompleteSearchPause is the wait between those attempts.
+	DefaultGitHubIncompleteSearchPause = 5 * time.Second
+
+	// DefaultGitHubRequestSpacing is the minimum gap between consecutive GitHub
+	// requests, keeping the sequential crawl below the burst pattern that
+	// triggers secondary limits.
+	DefaultGitHubRequestSpacing = 250 * time.Millisecond
+
 	// DefaultNotifyTimeout bounds the notification hook subprocess (TDD 9.4,
 	// 9.5). Short by design: the hook is a fire-and-forget desktop notification
 	// trigger, not a task the run should wait long on, and a slow/hung hook
@@ -199,6 +222,17 @@ type Config struct {
 	IssueStaleAgeThreshold time.Duration
 	ClassifyWorkers        int
 
+	// GitHubRateLimitRetries, GitHubRateLimitMaxWait and GitHubRequestSpacing
+	// govern how acquisition survives GitHub throttling (TDD 1.7).
+	GitHubRateLimitRetries int
+	GitHubRateLimitMaxWait time.Duration
+	GitHubRequestSpacing   time.Duration
+
+	// GitHubIncompleteSearchRetries and GitHubIncompleteSearchPause govern
+	// re-asking an incomplete search page (TDD 1.2a). Retries 0 = no retry.
+	GitHubIncompleteSearchRetries int
+	GitHubIncompleteSearchPause   time.Duration
+
 	// SkipFloorNotes, when true, skips the provider call for immutable-floor
 	// PRs (merged, closed-unmerged): their bucket is a hard fact, so the model
 	// is consulted only for a cosmetic companion and (for closed) a sub-reason.
@@ -256,23 +290,29 @@ func (c Config) ProseDiffSlot() (name, model string) {
 // token and any environment overrides are layered on by Load.
 func Default() Config {
 	return Config{
-		Provider:                DefaultProvider,
-		Model:                   DefaultProviderModel,
-		ProviderTimeout:         DefaultProviderTimeout,
-		ProviderReadyTimeout:    DefaultProviderReadyTimeout,
-		ProviderIdleSettle:      DefaultProviderIdleSettle,
-		CompanionWordsMin:       DefaultCompanionWordsMin,
-		CompanionWordsMax:       DefaultCompanionWordsMax,
-		LLMRetryCap:             DefaultLLMRetryCap,
-		StaleAgeThreshold:       DefaultStaleAgeThreshold,
-		IssueStaleAgeThreshold:  DefaultIssueStaleAgeThreshold,
-		ClassifyWorkers:         DefaultClassifyWorkers,
-		SkipFloorNotes:          DefaultClassifySkipFloorNotes,
-		StorePath:               DefaultStorePath(),
-		OutputPath:              DefaultOutputPath(),
-		NotifyTimeout:           DefaultNotifyTimeout,
-		FallbackProviderTimeout: DefaultFallbackProviderTimeout,
-		ProseDiffTimeout:        DefaultProseDiffTimeout,
+		Provider:               DefaultProvider,
+		Model:                  DefaultProviderModel,
+		ProviderTimeout:        DefaultProviderTimeout,
+		ProviderReadyTimeout:   DefaultProviderReadyTimeout,
+		ProviderIdleSettle:     DefaultProviderIdleSettle,
+		CompanionWordsMin:      DefaultCompanionWordsMin,
+		CompanionWordsMax:      DefaultCompanionWordsMax,
+		LLMRetryCap:            DefaultLLMRetryCap,
+		StaleAgeThreshold:      DefaultStaleAgeThreshold,
+		IssueStaleAgeThreshold: DefaultIssueStaleAgeThreshold,
+		ClassifyWorkers:        DefaultClassifyWorkers,
+		GitHubRateLimitRetries: DefaultGitHubRateLimitRetries,
+		GitHubRateLimitMaxWait: DefaultGitHubRateLimitMaxWait,
+		GitHubRequestSpacing:   DefaultGitHubRequestSpacing,
+
+		GitHubIncompleteSearchRetries: DefaultGitHubIncompleteSearchRetries,
+		GitHubIncompleteSearchPause:   DefaultGitHubIncompleteSearchPause,
+		SkipFloorNotes:                DefaultClassifySkipFloorNotes,
+		StorePath:                     DefaultStorePath(),
+		OutputPath:                    DefaultOutputPath(),
+		NotifyTimeout:                 DefaultNotifyTimeout,
+		FallbackProviderTimeout:       DefaultFallbackProviderTimeout,
+		ProseDiffTimeout:              DefaultProseDiffTimeout,
 	}
 }
 
@@ -410,6 +450,15 @@ func (c Config) Validate() error {
 	}
 	if c.LLMRetryCap < 0 {
 		return fmt.Errorf("llm_retry_cap must be >= 0, got %d", c.LLMRetryCap)
+	}
+	if c.GitHubRateLimitRetries < 0 {
+		return fmt.Errorf("github rate-limit retries must be >= 0, got %d", c.GitHubRateLimitRetries)
+	}
+	if c.GitHubIncompleteSearchRetries < 0 || c.GitHubIncompleteSearchPause < 0 {
+		return fmt.Errorf("github incomplete-search retries and pause must be >= 0")
+	}
+	if c.GitHubRateLimitMaxWait < 0 || c.GitHubRequestSpacing < 0 {
+		return fmt.Errorf("github rate-limit max wait and request spacing must be >= 0")
 	}
 	if c.StaleAgeThreshold <= 0 {
 		return fmt.Errorf("stale_age_threshold must be positive, got %s", c.StaleAgeThreshold)
