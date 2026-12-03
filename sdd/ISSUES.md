@@ -2,7 +2,6 @@
 
 | ID | Issue | Severity |
 |----|-------|----------|
-| B | Acquisition is broad and bounded by GitHub's search rate limit | Low |
 | C | The CI-failing flag counts any failing check, not just required ones | Low |
 | D | An inferred note can outlive the fact it asserts | Medium |
 | E | The unchanged-input fingerprint cannot see a same-count thread swap | Low |
@@ -10,44 +9,7 @@
 | G | There is no cap on the length of event text sent to the model | Medium |
 | H | A single GitHub 5xx or DNS failure aborts the whole run | Medium |
 | I | A terminal PR stored unverified is never re-judged | Low |
-
-## B. Acquisition is broad and bounded by GitHub's search rate limit
-
-**Severity**: Low (a scheduled run completes comfortably within its window; this is
-a characteristic of the acquisition breadth, not a failure)
-
-Acquisition fans out three searches (authored / review-requested / reviewed-by) and
-then, per PR, issues a PR fetch plus paginated comments, reviews, and timeline
-calls. GitHub's search endpoint is capped at 30 requests/minute, so acquisition
-cannot be sped up by issuing more searches in parallel. As of the terminal-skip
-optimization, PRs the store already records as merged/closed are no longer
-re-crawled by default (their per-PR calls are skipped and the cached record is
-carried forward — TDD 1.5), so the remaining per-PR cost is the *open* PRs, which
-must still be re-crawled each run because their state can advance — the fetch, not
-just the provider call, is what proves nothing changed (TDD 4.13), so this cost is
-not avoidable by any input-comparison scheme. Each open PR additionally pays one
-check-runs call (TDD 1.4) and one GraphQL review-threads query (TDD 1.6), so open
-PRs dominate the acquisition budget.
-
-Issue acquisition adds three more searches (authored / commented / assigned) plus a
-per-issue fetch, comments, and timeline. Measured against a live account this is
-negligible next to the PR set — single-digit issue counts, under ten seconds — and
-closed issues are subject to the same terminal-skip, so issues are not a
-contributor to this limitation.
-
-This entry previously also covered the provider (LLM) cost of a full classify —
-that half is now resolved: an open PR whose deterministic inputs are unchanged
-since the prior stored record skips the provider call entirely and carries the
-cached verdict forward (TDD 4.13), using an opaque input fingerprint rather than
-`updated_at` alone, because live GitHub data showed a full CI check-run cycle can
-complete without moving a PR's own last-modified signal (see ANTI-PATTERNS #6).
-What remains open here is the GitHub-side acquisition cost alone.
-
-**Remaining / further mitigation options**:
-- Scope acquisition to a smaller working set (e.g. open PRs plus those updated
-  within a recent window), which TDD 1.1 permits; this cuts acquisition time.
-- Accept it: the acquisition cost in an unattended run that has a wide window is
-  not a practical constraint.
+| J | A PR blocked only by a missing required review is placed as the author's move | Medium |
 
 ## C. The CI-failing flag counts any failing check, not just required ones
 
@@ -239,3 +201,25 @@ keeps that row's missing note forever; only a deliberate deep run re-judges it.
 - Exclude unverified terminal records from the carry-forward so the next ordinary
   run re-crawls and re-judges them.
 - Accept it: terminal PRs are settled facts and the deep run is the repair path.
+
+## J. A PR blocked only by a missing required review is placed as the author's move
+
+**Severity**: Medium (it puts a PR in Awaiting Our Action that the operator cannot
+advance, and the false entries are likeliest on the upstream projects the operator
+contributes to)
+
+A merge-blocked submitter PR with no reviewer pending counts as the author's move
+(TDD 4.7a), on the reasoning that a block with nobody asked to review must be
+something the author clears: a missing signature, a required check. But GitHub
+also reports a PR as blocked when its only unmet rule is a required approving
+review, and on an upstream repository the author often cannot request reviewers
+at all. Then GitHub's review decision reads review-required, nobody is pending,
+and the PR lands in Awaiting Our Action though only a maintainer can move it
+(observed on `BerriAI/litellm#43882`, whose own inferred note says it still needs
+a first review from a maintainer).
+
+The likely fix is to place a merge-blocked PR whose review decision is
+review-required as awaiting review, whether or not a reviewer is pending. The
+review decision is read each run but not persisted, so a skipped PR's placement
+would need it stored, as `pending_reviewers` is (TDD 1.28).
+

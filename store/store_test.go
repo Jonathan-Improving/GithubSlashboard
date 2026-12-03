@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Jonathan-Improving/githubslashboard/model"
 )
@@ -127,5 +128,32 @@ func TestUnknownDocPreserved(t *testing.T) {
 	data, _ := os.ReadFile(out)
 	if !strings.Contains(string(data), "!discussion") || !strings.Contains(string(data), "some discussion") {
 		t.Errorf("unknown !discussion doc not preserved (TDD 2.5):\n%s", data)
+	}
+}
+
+// last_queried survives a write and read (TDD 1.9, 1.13).
+// TDD 1.13, 1.28: crawl facts a skipped item depends on survive the store.
+func TestLastQueriedRoundTrips(t *testing.T) {
+	when := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s := &Store{}
+	s.Merge([]model.PR{{Repo: "o/n", Number: 1, Title: "T", URL: "u", Role: model.RoleSubmitter,
+		Bucket: model.BucketOpen, Action: model.ActionMergeBlocked, Priority: model.PriorityNeutral, LastQueried: when,
+		PendingReviewers: true}})
+	s.MergeIssues([]model.Issue{{Repo: "o/n", Number: 2, Title: "I", URL: "u", Role: model.IssueRoleAuthor,
+		Bucket: model.IssueBucketOpen, Action: model.IssueActionTriage, Priority: model.PriorityNeutral, LastQueried: when}})
+	p := filepath.Join(t.TempDir(), "prs.pr.yaml")
+	if err := s.Write(p); err != nil {
+		t.Fatal(err)
+	}
+	reread, err := Read(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reread.PRs[0].LastQueried.Equal(when) || !reread.Issues[0].LastQueried.Equal(when) {
+		t.Errorf("last_queried lost: pr=%s issue=%s", reread.PRs[0].LastQueried, reread.Issues[0].LastQueried)
+	}
+	// A skipped PR is placed from its stored record (TDD 1.28).
+	if !reread.PRs[0].PendingReviewers {
+		t.Error("pending_reviewers lost")
 	}
 }

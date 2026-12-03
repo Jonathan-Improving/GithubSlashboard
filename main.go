@@ -240,6 +240,11 @@ func pipeline(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("github client: %w", err)
 	}
+	// Logged on every exit from here on, an aborted run included, so each run's
+	// request volume is on record (TDD 1.8).
+	defer client.LogRequestStats(log)
+	client.SetAcquisitionPolicy(acquisitionPolicy(cfg))
+	client.SetGraphQLPolicy(ghacq.GraphQLPolicy{Search: cfg.GraphQLSearch, BatchSize: cfg.GraphQLBatchSize})
 	log.Info("acquiring tracked PRs", "operator", client.Login(), "include_terminal", cfg.IncludeTerminal)
 
 	acquireStart := time.Now()
@@ -255,7 +260,7 @@ func pipeline(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// (TDD 8.1). Their cost is small next to the PR set: three extra searches
 	// plus a per-issue fetch, with closed issues skipped from the cache.
 	issuesStart := time.Now()
-	fetchedIssues, err := client.FetchIssues(ctx, priorIssues, cfg.IncludeTerminal)
+	fetchedIssues, err := client.FetchIssues(ctx, priorIssues, cfg.IncludeTerminal, log)
 	if err != nil {
 		return fmt.Errorf("acquire issues: %w", err)
 	}
@@ -345,6 +350,18 @@ func pipeline(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	fireNotifyHook(ctx, cfg, prov, fallback, classified, classifiedIssues, log)
 
 	return nil
+}
+
+// acquisitionPolicy maps the revisit schedule and crawl caps from config onto
+// the acquisition layer's policy.
+func acquisitionPolicy(cfg config.Config) ghacq.AcquisitionPolicy {
+	return ghacq.AcquisitionPolicy{
+		Submitter: ghacq.RevisitPolicy{Factor: cfg.PRRevisitFactor, Min: cfg.PRRevisitMin, Max: cfg.SubmitterRevisitMax},
+		Reviewer:  ghacq.RevisitPolicy{Factor: cfg.PRRevisitFactor, Min: cfg.PRRevisitMin, Max: cfg.ReviewerRevisitMax},
+		Issue:     ghacq.RevisitPolicy{Factor: cfg.IssueRevisitFactor, Min: cfg.IssueRevisitMin, Max: cfg.IssueRevisitMax},
+		PRCap:     ghacq.CrawlCap{Cap: cfg.PRCrawlCap, ReserveShare: cfg.CrawlReserveShare},
+		IssueCap:  ghacq.CrawlCap{Cap: cfg.IssueCrawlCap, ReserveShare: cfg.CrawlReserveShare},
+	}
 }
 
 // fireNotifyHook collects every PR/issue whose status signature changed this

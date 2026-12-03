@@ -1,11 +1,8 @@
 package github
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -50,36 +47,54 @@ type reviewThreadsResult struct {
 	Threads  []reviewThread
 }
 
-// graphQLResponse mirrors the reviewThreadsQuery response shape.
-type graphQLResponse struct {
-	Data struct {
-		Repository struct {
-			PullRequest struct {
-				ReviewDecision string `json:"reviewDecision"`
-				ReviewThreads  struct {
-					PageInfo struct {
-						HasNextPage bool   `json:"hasNextPage"`
-						EndCursor   string `json:"endCursor"`
-					} `json:"pageInfo"`
-					Nodes []struct {
-						IsResolved bool `json:"isResolved"`
-						IsOutdated bool `json:"isOutdated"`
-						Comments   struct {
-							Nodes []struct {
-								Author struct {
-									Login string `json:"login"`
-								} `json:"author"`
-								CreatedAt time.Time `json:"createdAt"`
-							} `json:"nodes"`
-						} `json:"comments"`
-					} `json:"nodes"`
-				} `json:"reviewThreads"`
-			} `json:"pullRequest"`
-		} `json:"repository"`
-	} `json:"data"`
-	Errors []struct {
-		Message string `json:"message"`
-	} `json:"errors"`
+// reviewThreadNode is one review thread as GraphQL returns it.
+type reviewThreadNode struct {
+	IsResolved bool `json:"isResolved"`
+	IsOutdated bool `json:"isOutdated"`
+	Comments   struct {
+		Nodes []struct {
+			Author struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			CreatedAt time.Time `json:"createdAt"`
+		} `json:"nodes"`
+	} `json:"comments"`
+}
+
+// reviewThreadConn is a page of review threads.
+type reviewThreadConn struct {
+	PageInfo pageInfo           `json:"pageInfo"`
+	Nodes    []reviewThreadNode `json:"nodes"`
+}
+
+// pageInfo is a GraphQL connection's paging state.
+type pageInfo struct {
+	HasNextPage bool   `json:"hasNextPage"`
+	EndCursor   string `json:"endCursor"`
+}
+
+// reviewThreadsData mirrors the reviewThreadsQuery response data.
+type reviewThreadsData struct {
+	Repository struct {
+		PullRequest struct {
+			ReviewDecision string           `json:"reviewDecision"`
+			ReviewThreads  reviewThreadConn `json:"reviewThreads"`
+		} `json:"pullRequest"`
+	} `json:"repository"`
+}
+
+// threadsFromNodes reduces thread nodes to the facts the trail judges on.
+func threadsFromNodes(nodes []reviewThreadNode) []reviewThread {
+	out := make([]reviewThread, 0, len(nodes))
+	for _, n := range nodes {
+		t := reviewThread{Resolved: n.IsResolved, Outdated: n.IsOutdated}
+		if len(n.Comments.Nodes) > 0 {
+			t.Author = n.Comments.Nodes[0].Author.Login
+			t.Created = n.Comments.Nodes[0].CreatedAt
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // collectReviewThreads fetches the review decision and every review thread for
@@ -87,48 +102,19 @@ type graphQLResponse struct {
 func (c *Client) collectReviewThreads(ctx context.Context, owner, name string, number int) (reviewThreadsResult, error) {
 	var out reviewThreadsResult
 	cursor := ""
+	ctx = withRequestKind(ctx, requestKindGraphQL)
 	for {
 		vars := map[string]any{"owner": owner, "name": name, "number": number}
 		if cursor != "" {
 			vars["cursor"] = cursor
 		}
-		body, err := json.Marshal(map[string]any{"query": reviewThreadsQuery, "variables": vars})
-		if err != nil {
-			return out, fmt.Errorf("marshal review-threads query: %w", err)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphQLEndpoint, bytes.NewReader(body))
-		if err != nil {
-			return out, fmt.Errorf("build review-threads request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := c.http.Do(req)
-		if err != nil {
+		var data reviewThreadsData
+		if err := c.queryGraphQL(ctx, reviewThreadsQuery, vars, &data); err != nil {
 			return out, fmt.Errorf("review-threads query: %w", err)
 		}
-		var parsed graphQLResponse
-		decErr := json.NewDecoder(resp.Body).Decode(&parsed)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return out, fmt.Errorf("review-threads query: unexpected status %s", resp.Status)
-		}
-		if decErr != nil {
-			return out, fmt.Errorf("decode review-threads response: %w", decErr)
-		}
-		if len(parsed.Errors) > 0 {
-			return out, fmt.Errorf("review-threads query: %s", parsed.Errors[0].Message)
-		}
-
-		pr := parsed.Data.Repository.PullRequest
+		pr := data.Repository.PullRequest
 		out.Decision = pr.ReviewDecision
-		for _, n := range pr.ReviewThreads.Nodes {
-			t := reviewThread{Resolved: n.IsResolved, Outdated: n.IsOutdated}
-			if len(n.Comments.Nodes) > 0 {
-				t.Author = n.Comments.Nodes[0].Author.Login
-				t.Created = n.Comments.Nodes[0].CreatedAt
-			}
-			out.Threads = append(out.Threads, t)
-		}
+		out.Threads = append(out.Threads, threadsFromNodes(pr.ReviewThreads.Nodes)...)
 		if !pr.ReviewThreads.PageInfo.HasNextPage {
 			return out, nil
 		}
@@ -217,13 +203,18 @@ func formatAuthors(authors map[string]int) string {
 // event. This is an upstream verdict, so it contradicts a model guess such as
 // "conditionally approved" when GitHub still says review is required. Returns
 // nil when GitHub reports no decision.
-func summarizeReviewDecision(decision string, at time.Time) *model.Event {
+// reRequested says the author has since asked every reviewer who requested
+// changes to review again, so the verdict awaits their re-review.
+func summarizeReviewDecision(decision string, at time.Time, reRequested bool) *model.Event {
 	var text string
 	switch decision {
 	case "APPROVED":
 		text = "GitHub review decision: approved"
 	case "CHANGES_REQUESTED":
 		text = "GitHub review decision: changes requested"
+		if reRequested {
+			text += ", but the author has since re-requested review from those reviewers, so the PR awaits their re-review"
+		}
 	case "REVIEW_REQUIRED":
 		text = "GitHub review decision: review still required (not yet approved)"
 	default:

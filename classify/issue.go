@@ -58,9 +58,12 @@ func (c *Classifier) classifyIssue(ctx context.Context, iss model.Issue) model.I
 	prior, hadPrior := c.priorIssues[iss.Key()]
 
 	var out model.Issue
-	if iss.GitHubClosed {
+	switch {
+	case iss.Carried:
+		out = c.classifyIssueCarried(iss)
+	case iss.GitHubClosed:
 		out = c.classifyIssueClosed(ctx, iss)
-	} else {
+	default:
 		out = c.classifyIssueOpen(ctx, iss)
 	}
 
@@ -242,6 +245,16 @@ func (c *Classifier) classifyIssueOpen(ctx context.Context, iss model.Issue) mod
 // model call to produce signal (TDD 8.3).
 func (c *Classifier) issueWorthJudging(iss model.Issue) bool {
 	return iss.CommentCount >= minCommentsForJudgment
+}
+
+// classifyIssueCarried keeps the stored verdict of a live issue acquisition
+// did not crawl this run, re-evaluating only age-threshold stale (TDD 8.5).
+func (c *Classifier) classifyIssueCarried(iss model.Issue) model.Issue {
+	if iss.Bucket == model.IssueBucketOpen && c.issueStaleByAge(iss) {
+		iss.Bucket = model.IssueBucketStale
+		iss.Action = ""
+	}
+	return iss
 }
 
 // issueStaleByAge reports whether the issue has had no activity within the

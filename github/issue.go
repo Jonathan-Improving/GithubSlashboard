@@ -3,8 +3,10 @@ package github
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	gh "github.com/google/go-github/v66/github"
 
@@ -20,11 +22,15 @@ import (
 // includeTerminal controls the terminal-skip optimization. When includeTerminal
 // is false (default), an issue the store already records as closed is not
 // crawled: a closed issue is settled, so the cached record is carried forward and
-// no per-issue GitHub calls are spent on it (TDD 1.5 applied to issues).
+// no per-issue GitHub calls are spent on it (TDD 1.5 applied to issues). A live
+// issue the store already tracks is crawled only when due, under the issue
+// revisit schedule and cap, exactly as FetchTracked does for PRs. log carries
+// the crawl decision counts; nil means the default logger.
 //
 // Issues carry none of the PR review machinery, so there is no mergeability,
-// check-run, review-thread, or review-decision fetch here — hence no GraphQL.
-func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, includeTerminal bool) ([]model.Issue, error) {
+// check-run, review-thread, or review-decision fetch here. Due issues are read
+// in GraphQL batches when batching is on, as PRs are.
+func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, includeTerminal bool, log *slog.Logger) ([]model.Issue, error) {
 	authored, err := c.searchIssues(ctx, fmt.Sprintf("is:issue author:%s", c.login), model.IssueRoleAuthor)
 	if err != nil {
 		return nil, fmt.Errorf("fetch authored issues: %w", err)
@@ -67,7 +73,11 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 	add(commented)
 	add(assigned)
 
+	runStart := c.clock()
 	out := make([]model.Issue, 0, len(order))
+	var pending []*model.Issue
+	var cands []crawlCandidate
+	scheduled := map[string]bool{}
 	for _, k := range order {
 		iss := byKey[k]
 		if !includeTerminal {
@@ -81,13 +91,68 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 				out = append(out, carried)
 				continue
 			}
+			// A live issue the store already tracks is crawled only when due.
+			if old, ok := prior[k]; ok && !iss.GitHubClosed {
+				cands = append(cands, assess(issueCrawlState(old, *iss), c.acq.Issue, runStart))
+				scheduled[k] = true
+			}
 		}
-		if err := c.attachIssueTrail(ctx, iss); err != nil {
-			return nil, fmt.Errorf("assemble event trail for %s: %w", iss.Key(), err)
-		}
-		out = append(out, *iss)
+		pending = append(pending, iss)
 	}
+
+	chosen := selectCrawl(cands, c.acq.IssueCap)
+	var idle, culled int
+	var toCrawl []*model.Issue
+	var crawlAt []int
+	for _, iss := range pending {
+		k := iss.Key()
+		if scheduled[k] && !chosen[k] {
+			if isDue(cands, k) {
+				culled++
+			} else {
+				idle++
+			}
+			carried := prior[k]
+			carried.Role = iss.Role
+			carried.GitHubClosed = false
+			carried.Carried = true
+			out = append(out, carried)
+			continue
+		}
+		iss.LastQueried = runStart
+		crawlAt = append(crawlAt, len(out))
+		toCrawl = append(toCrawl, iss)
+		out = append(out, model.Issue{}) // filled once read, keeping search order
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	if err := c.readIssues(ctx, toCrawl, log); err != nil {
+		return nil, err
+	}
+	for i, iss := range toCrawl {
+		out[crawlAt[i]] = *iss
+	}
+	log.Info("issue crawl decision", "crawled", len(toCrawl), "skipped_idle", idle, "culled_by_cap", culled,
+		"cap", c.acq.IssueCap.Cap)
 	return out, nil
+}
+
+// issueCrawlState gathers what the crawl decision reads for a stored live
+// issue the searches listed again. A role change forces a crawl.
+func issueCrawlState(old, searched model.Issue) crawlState {
+	last := old.LastActivity
+	if last.IsZero() {
+		last = old.Created
+	}
+	return crawlState{
+		key:          old.Key(),
+		lastQueried:  old.LastQueried,
+		lastActivity: last,
+		updated:      searched.SearchUpdated,
+		untrusted:    old.Unverified,
+		changed:      searched.Role != old.Role,
+	}
 }
 
 // searchIssues runs a read-only issue search and maps each result into a base
@@ -103,27 +168,20 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 // too, aborting acquisition without touching the store (TDD 1.2), rather than
 // silently persisting a role or bucket derived from a known-partial result.
 func (c *Client) searchIssues(ctx context.Context, query string, role model.IssueRole) ([]model.Issue, error) {
-	opts := &gh.SearchOptions{ListOptions: gh.ListOptions{PerPage: 100}}
+	found, err := c.searchAll(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 	var out []model.Issue
-	for {
-		res, resp, err := c.searchPage(ctx, query, opts)
+	for _, issue := range found {
+		if issue.PullRequestLinks != nil {
+			continue // a PR, not an issue
+		}
+		iss, err := issueFromSearch(issue, role)
 		if err != nil {
 			return nil, err
 		}
-		for _, issue := range res.Issues {
-			if issue.PullRequestLinks != nil {
-				continue // a PR, not an issue
-			}
-			iss, err := issueFromSearch(issue, role)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, iss)
-		}
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
+		out = append(out, iss)
 	}
 	return out, nil
 }
@@ -146,6 +204,8 @@ func issueFromSearch(issue *gh.Issue, role model.IssueRole) (model.Issue, error)
 		Role:         role,
 		Created:      issue.GetCreatedAt().Time,
 		CommentCount: issue.GetComments(),
+		// updated_at feeds the activity gate at no extra request.
+		SearchUpdated: issue.GetUpdatedAt().Time,
 	}
 	if strings.EqualFold(issue.GetState(), "closed") {
 		iss.GitHubClosed = true
@@ -169,11 +229,24 @@ func issueCloseReason(stateReason string) model.IssueCloseReason {
 	return r
 }
 
+// issueParts is everything an issue's trail is assembled from, as either the
+// REST reads or a batched GraphQL read gathered it.
+type issueParts struct {
+	author       string
+	closed       bool
+	closedAt     *time.Time
+	stateReason  string
+	commentCount int
+	comments     []*gh.IssueComment
+	timeline     []*gh.Timeline
+}
+
 // attachIssueTrail assembles the issue's chronological, timestamped event trail:
 // the opening, its comments, and the state transitions and label changes from its
 // timeline. Issue timelines carry no review, mergeable, check-run, or
 // review-thread events, so none of the PR determinism helpers apply here.
 func (c *Client) attachIssueTrail(ctx context.Context, iss *model.Issue) error {
+	ctx = withRequestKind(ctx, requestKindIssue)
 	owner, name, err := splitRepo(iss.Repo)
 	if err != nil {
 		return err
@@ -185,14 +258,36 @@ func (c *Client) attachIssueTrail(ctx context.Context, iss *model.Issue) error {
 	if err != nil {
 		return fmt.Errorf("get issue: %w", err)
 	}
-	iss.CommentCount = issue.GetComments()
-	if strings.EqualFold(issue.GetState(), "closed") {
+	parts := issueParts{
+		author:       issue.GetUser().GetLogin(),
+		closed:       strings.EqualFold(issue.GetState(), "closed"),
+		stateReason:  issue.GetStateReason(),
+		commentCount: issue.GetComments(),
+	}
+	if issue.ClosedAt != nil {
+		t := issue.GetClosedAt().Time
+		parts.closedAt = &t
+	}
+	if parts.comments, err = c.listComments(ctx, owner, name, iss.Number); err != nil {
+		return err
+	}
+	if parts.timeline, err = c.listTimeline(ctx, owner, name, iss.Number); err != nil {
+		return err
+	}
+	assembleIssueTrail(iss, parts)
+	return nil
+}
+
+// assembleIssueTrail records the issue's state and builds its trail from parts.
+// It is the one place both read paths meet, so they cannot drift.
+func assembleIssueTrail(iss *model.Issue, parts issueParts) {
+	iss.CommentCount = parts.commentCount
+	if parts.closed {
 		iss.GitHubClosed = true
-		if issue.ClosedAt != nil {
-			t := issue.GetClosedAt().Time
-			iss.ClosedAt = &t
+		if parts.closedAt != nil {
+			iss.ClosedAt = parts.closedAt
 		}
-		iss.CloseReason = issueCloseReason(issue.GetStateReason())
+		iss.CloseReason = issueCloseReason(parts.stateReason)
 	} else {
 		iss.GitHubClosed = false
 		iss.ClosedAt = nil
@@ -201,29 +296,17 @@ func (c *Client) attachIssueTrail(ctx context.Context, iss *model.Issue) error {
 
 	events := []model.Event{{
 		Timestamp: iss.Created,
-		Author:    issue.GetUser().GetLogin(),
+		Author:    parts.author,
 		RoleHint:  "author",
 		Kind:      model.EventStateTransition,
 		Text:      "opened",
 	}}
-
-	comments, err := c.collectComments(ctx, owner, name, iss.Number)
-	if err != nil {
-		return err
-	}
-	events = append(events, comments...)
-
-	timeline, err := c.collectTimeline(ctx, owner, name, iss.Number)
-	if err != nil {
-		return err
-	}
-	events = append(events, timeline...)
+	events = append(events, commentEvents(parts.comments)...)
+	events = append(events, timelineEvents(parts.timeline)...)
 
 	sort.SliceStable(events, func(i, j int) bool {
 		return events[i].Timestamp.Before(events[j].Timestamp)
 	})
-
 	iss.Events = events
 	iss.LastActivity = events[len(events)-1].Timestamp
-	return nil
 }

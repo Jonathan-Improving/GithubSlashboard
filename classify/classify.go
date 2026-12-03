@@ -91,10 +91,12 @@ func (c *Classifier) classifyOne(ctx context.Context, pr model.PR) model.PR {
 	prior, hadPrior := c.prior[pr.Key()]
 
 	var out model.PR
-	switch pr.GitHubState {
-	case model.GitHubStateMerged:
+	switch {
+	case pr.Carried:
+		out = c.classifyCarried(pr)
+	case pr.GitHubState == model.GitHubStateMerged:
 		out = c.classifyMerged(ctx, pr)
-	case model.GitHubStateClosed:
+	case pr.GitHubState == model.GitHubStateClosed:
 		out = c.classifyClosed(ctx, pr)
 	default:
 		out = c.classifyOpen(ctx, pr)
@@ -266,6 +268,9 @@ func (c *Classifier) classifyOpen(ctx context.Context, pr model.PR) model.PR {
 		if a, ok := submitterFeedbackAction(pr); ok && pr.Bucket == model.BucketOpen && pr.Action != model.ActionConflicted {
 			pr.Action = a
 		}
+		if pr.Bucket == model.BucketOpen && submitterAwaitingReReview(pr) && reviewVerdictAction(pr.Action) {
+			pr.Action = model.ActionAwaitingReview
+		}
 		// StatusChanged is computed centrally in classifyOne from the
 		// prior/fresh signature diff (TDD 9.1) — this carried-forward record
 		// reproduces the prior stored disposition field-for-field by
@@ -399,6 +404,16 @@ func (c *Classifier) classifyOpen(ctx context.Context, pr model.PR) model.PR {
 		pr.Action = a
 	}
 
+	// Re-requested review override (submitter only). Once the author has asked
+	// every reviewer who requested changes to review again, the next move is
+	// theirs, though GitHub's decision still reads changes requested until they
+	// do: a verdict resting on those reviews is out of date (TDD 4.9b). A verdict
+	// that the author owes something else, such as an answer to a question asked
+	// since, stands.
+	if pr.Bucket == model.BucketOpen && submitterAwaitingReReview(pr) && reviewVerdictAction(pr.Action) {
+		pr.Action = model.ActionAwaitingReview
+	}
+
 	// Deterministic merge-blocked override (submitter only). GitHub's own
 	// mergeable_state reports "blocked" for an unmet branch-protection rule —
 	// a required review, check, or signature the tool cannot see the specifics
@@ -466,6 +481,20 @@ func (c *Classifier) classifyOpen(ctx context.Context, pr model.PR) model.PR {
 	return pr
 }
 
+// classifyCarried keeps the stored verdict of a live PR acquisition did not
+// crawl this run (not due under the revisit schedule, or culled by the per-run
+// cap). It has no fresh trail, so neither the provider nor the trail-derived
+// overrides run; only age-threshold stale is re-evaluated, since that depends on
+// time alone and an idle PR must still go stale on schedule (TDD 5.2).
+func (c *Classifier) classifyCarried(pr model.PR) model.PR {
+	if pr.Bucket == model.BucketOpen && !reviewerAwaiting(pr) && c.staleByAge(pr) {
+		pr.Bucket = model.BucketStale
+		pr.Action = ""
+		pr.CIFailing = false
+	}
+	return pr
+}
+
 // reviewerAwaiting reports whether pr is a reviewer PR with a pending review
 // request on the operator — the deterministic condition (a live GitHub fact)
 // for treating it as awaiting our action.
@@ -515,6 +544,19 @@ func submitterFeedbackAction(pr model.PR) (model.Action, bool) {
 		return model.ActionChangesRequested, true
 	}
 	return "", false
+}
+
+// submitterAwaitingReReview reports whether pr is a submitter-authored PR
+// whose changes-requested verdicts all await a re-review the author asked for,
+// with no review thread left unresolved (TDD 4.9b).
+func submitterAwaitingReReview(pr model.PR) bool {
+	return pr.Role == model.RoleSubmitter && pr.ReReviewRequested && pr.UnresolvedThreads == 0
+}
+
+// reviewVerdictAction reports whether a is an action that rests on reviewers'
+// verdicts alone: feedback to answer or changes to make.
+func reviewVerdictAction(a model.Action) bool {
+	return a == model.ActionReviewFeedback || a == model.ActionChangesRequested
 }
 
 // submitterCIFailing reports whether pr is a submitter-authored PR whose head
@@ -581,6 +623,9 @@ func fingerprintWith(pr model.PR, mergeableFlag *bool, state string) string {
 	// verdict keeps its existing fingerprint and is not needlessly re-judged.
 	if pr.ChangesRequested {
 		fmt.Fprint(h, "|changes_requested")
+	}
+	if pr.ReReviewRequested {
+		fmt.Fprint(h, "|re_review_requested")
 	}
 	// A blocked submitter PR once had the model's verdict discarded by the
 	// merge-blocked override, so its cached action cannot be trusted; this

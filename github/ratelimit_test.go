@@ -123,3 +123,38 @@ func TestThrottleSpacesRequests(t *testing.T) {
 		t.Fatalf("want one 250ms spacing wait, got %v", *slept)
 	}
 }
+
+// TDD 1.8: every request is counted by kind, throttle waits are counted, and the
+// remaining quota GitHub reports is kept per resource.
+func TestRequestStatsCountByKind(t *testing.T) {
+	s := newRequestStats()
+	mk := func(path string, k requestKind) *http.Request {
+		req, _ := http.NewRequest(http.MethodGet, "https://api.github.com"+path, nil)
+		if k != "" {
+			req = req.WithContext(withRequestKind(req.Context(), k))
+		}
+		return req
+	}
+	s.recordSent(kindOf(mk("/search/issues", requestKindPR)))
+	s.recordSent(kindOf(mk("/graphql", requestKindPR)))
+	s.recordSent(kindOf(mk("/repos/o/n/pulls/1", requestKindPR)))
+	s.recordSent(kindOf(mk("/repos/o/n/issues/1", requestKindIssue)))
+	s.recordSent(kindOf(mk("/user", "")))
+	s.recordThrottleWait()
+	resp := &http.Response{Header: http.Header{}}
+	resp.Header.Set(headerRateRemaining, "4999")
+	resp.Header.Set(headerRateResource, "search")
+	s.recordQuota(resp)
+
+	if s.total() != 5 {
+		t.Errorf("total = %d, want 5", s.total())
+	}
+	for k, want := range map[requestKind]int{requestKindSearch: 1, requestKindGraphQL: 1, requestKindPR: 1, requestKindIssue: 1, requestKindOther: 1} {
+		if s.sent[k] != want {
+			t.Errorf("%s = %d, want %d", k, s.sent[k], want)
+		}
+	}
+	if s.throttleWaits != 1 || s.remaining["search"] != "4999" {
+		t.Errorf("waits=%d remaining=%v", s.throttleWaits, s.remaining)
+	}
+}

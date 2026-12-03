@@ -90,7 +90,7 @@ func TestSummarizeReviewDecision(t *testing.T) {
 		{"CHANGES_REQUESTED", "changes requested"},
 		{"REVIEW_REQUIRED", "review still required"},
 	} {
-		ev := summarizeReviewDecision(tc.decision, at)
+		ev := summarizeReviewDecision(tc.decision, at, false)
 		if ev == nil {
 			t.Fatalf("%s: expected an event", tc.decision)
 		}
@@ -105,10 +105,10 @@ func TestSummarizeReviewDecision(t *testing.T) {
 
 func TestSummarizeReviewDecisionNilWhenAbsent(t *testing.T) {
 	// GitHub reports an empty decision when no review has happened yet.
-	if ev := summarizeReviewDecision("", time.Now()); ev != nil {
+	if ev := summarizeReviewDecision("", time.Now(), false); ev != nil {
 		t.Errorf("expected nil for empty decision, got %+v", ev)
 	}
-	if ev := summarizeReviewDecision("SOMETHING_NEW", time.Now()); ev != nil {
+	if ev := summarizeReviewDecision("SOMETHING_NEW", time.Now(), false); ev != nil {
 		t.Errorf("expected nil for unknown decision, got %+v", ev)
 	}
 }
@@ -130,8 +130,34 @@ func TestStandingChangesRequested(t *testing.T) {
 		{"author's own is ignored", []*gh.PullRequestReview{rv("me", "CHANGES_REQUESTED")}, false},
 	}
 	for _, tc := range cases {
-		if got := standingChangesRequested(tc.reviews, "me"); got != tc.want {
+		if got, _ := standingChangesRequested(tc.reviews, "me", nil); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestReRequestedReviewerNoLongerStands pins TDD 4.9b at the GitHub boundary:
+// a reviewer asked to review again since requesting changes no longer holds
+// the PR on the author, while one not asked again still does.
+func TestReRequestedReviewerNoLongerStands(t *testing.T) {
+	rv := func(login, state string) *gh.PullRequestReview {
+		return &gh.PullRequestReview{User: &gh.User{Login: gh.String(login)}, State: gh.String(state)}
+	}
+	cases := []struct {
+		name                  string
+		reviews               []*gh.PullRequestReview
+		requested             []string
+		standing, reRequested bool
+	}{
+		{"re-requested", []*gh.PullRequestReview{rv("a", "CHANGES_REQUESTED")}, []string{"A"}, false, true},
+		{"one of two re-requested", []*gh.PullRequestReview{rv("a", "CHANGES_REQUESTED"), rv("b", "CHANGES_REQUESTED")}, []string{"a"}, true, true},
+		{"someone else requested", []*gh.PullRequestReview{rv("a", "CHANGES_REQUESTED")}, []string{"c"}, true, false},
+		{"approver re-requested", []*gh.PullRequestReview{rv("a", "APPROVED")}, []string{"a"}, false, false},
+	}
+	for _, tc := range cases {
+		standing, reRequested := standingChangesRequested(tc.reviews, "me", tc.requested)
+		if standing != tc.standing || reRequested != tc.reRequested {
+			t.Errorf("%s: got standing=%v reRequested=%v, want %v %v", tc.name, standing, reRequested, tc.standing, tc.reRequested)
 		}
 	}
 }

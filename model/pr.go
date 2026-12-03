@@ -95,6 +95,13 @@ type PR struct {
 	// only; recomputed each run; not persisted.
 	ChangesRequested bool `yaml:"-" json:"-"`
 
+	// ReReviewRequested is true when every reviewer standing on a
+	// changes-requested verdict has since been asked by the author to review
+	// again: the next move is theirs, though GitHub's decision still reads
+	// changes requested until they re-review (TDD 4.9b). Open PRs only;
+	// recomputed each run; not persisted.
+	ReReviewRequested bool `yaml:"-" json:"-"`
+
 	// PendingReviewers is true when GitHub reports one or more reviewers (or
 	// teams) currently requested on this PR who have not yet submitted a
 	// review. It comes from the same single-PR Get call that already supplies
@@ -103,9 +110,10 @@ type PR struct {
 	// that state alone conflates several causes GitHub does not detail
 	// (ISSUES § C), and when a request is still outstanding on a reviewer, the
 	// author has nothing further to do, so the merge-blocked override must not
-	// be read as "ball is with us" in that case. Recomputed each run; not
-	// persisted.
-	PendingReviewers bool `yaml:"-" json:"-"`
+	// be read as "ball is with us" in that case. Recomputed on every crawl and
+	// persisted, because a PR the revisit schedule skips is placed from its
+	// stored record (TDD 1.28).
+	PendingReviewers bool `yaml:"pending_reviewers,omitempty" json:"pending_reviewers,omitempty"`
 
 	Bucket      Bucket      `yaml:"bucket" json:"bucket"`
 	Action      Action      `yaml:"action,omitempty" json:"action,omitempty"`
@@ -138,7 +146,8 @@ type PR struct {
 	MergedAt *time.Time `yaml:"merged_at,omitempty" json:"merged_at,omitempty"`
 	ClosedAt *time.Time `yaml:"closed_at,omitempty" json:"closed_at,omitempty"`
 
-	// LastActivity is the timestamp of the most recent event, used for the age
+	// LastActivity is when someone last acted on the PR (the most recent event
+	// or push, never an automation-timed summary, TDD 5.5), used for the age
 	// threshold in stale determination (TDD 5.2) and rendered as the Updated
 	// column. It is persisted — unlike the trail it is derived from — because a
 	// terminal PR is carried forward without being re-crawled (TDD 1.5), so
@@ -156,6 +165,23 @@ type PR struct {
 	// opaque (not itself meaningful) so it never needs to grow the schema again
 	// when a new input starts mattering — only the hash's inputs change.
 	InputFingerprint string `yaml:"input_fingerprint,omitempty" json:"input_fingerprint,omitempty"`
+
+	// LastQueried is when acquisition last crawled this PR successfully: the
+	// moment that run's acquisition began, so activity during the crawl is
+	// never missed. It drives the activity gate and the idle-age revisit
+	// schedule. Absent on a record never crawled since the schedule existed,
+	// which is therefore crawled. A carried-forward record keeps its value.
+	LastQueried time.Time `yaml:"last_queried,omitempty" json:"last_queried,omitempty"`
+
+	// SearchUpdated is GitHub's updated_at from this run's search result: the
+	// activity gate compares it with LastQueried. Not persisted.
+	SearchUpdated time.Time `yaml:"-" json:"-"`
+
+	// Carried is true when acquisition passed this live record through from
+	// the store without crawling it (not due, or culled by the per-run cap).
+	// Classification keeps its stored verdict, re-evaluating only stale by
+	// age. Run-local; not persisted.
+	Carried bool `yaml:"-" json:"-"`
 
 	// Provider records which provider slot produced this PR's current judgment
 	// (TDD 6.16). Unlike every other bool/string flag on this struct, it is

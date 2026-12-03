@@ -1041,3 +1041,54 @@ func TestMergeBlockedKeepsAuthorActiveVerdict(t *testing.T) {
 		}
 	}
 }
+
+// Once the author has re-requested review from every reviewer who requested
+// changes, a verdict resting on those reviews gives way: the PR awaits their
+// re-review, blocked or not; a verdict that the author owes something else
+// stands (TDD 4.9b).
+func TestReRequestedReviewIsTheReviewersMove(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		verdict string
+		blocked bool
+		want    model.Action
+	}{
+		{"changes_requested", false, model.ActionAwaitingReview},
+		{"review_feedback", false, model.ActionAwaitingReview},
+		{"changes_requested", true, model.ActionMergeBlocked},
+		{"author_active", true, model.ActionAuthorActive},
+	}
+	for _, tc := range cases {
+		c := testClassifier(`{"bucket":"open","action":"`+tc.verdict+`","priority":"neutral","companion":"x y z","emoji":"⏳"}`, now)
+		pr := model.PR{Repo: "o/n", Number: 28, GitHubState: model.GitHubStateOpen, Role: model.RoleSubmitter,
+			Created: now, LastActivity: now, ReReviewRequested: true, PendingReviewers: true}
+		if tc.blocked {
+			pr.Mergeable, pr.MergeableState = trueBool(), "blocked"
+		}
+		if got := c.classifyOne(context.Background(), pr); got.Action != tc.want {
+			t.Errorf("verdict %s blocked=%v: action = %q, want %q", tc.verdict, tc.blocked, got.Action, tc.want)
+		}
+	}
+}
+
+// A cached changes_requested verdict gives way the same way, and the
+// fingerprint moves when the re-request appears so the PR is re-judged
+// (TDD 4.9b).
+func TestCachedVerdictGivesWayToReRequest(t *testing.T) {
+	now := time.Now()
+	c := testClassifier(`{"bucket":"open","action":"changes_requested","priority":"neutral","companion":"x y z","emoji":"⏳"}`, now)
+	pr := model.PR{Repo: "o/n", Number: 29, GitHubState: model.GitHubStateOpen, Role: model.RoleSubmitter,
+		Created: now, LastActivity: now, ReReviewRequested: true, PendingReviewers: true}
+	old := pr
+	old.Bucket, old.Action, old.Companion, old.Emoji = model.BucketOpen, model.ActionChangesRequested, "fix it", "🔧"
+	old.InputFingerprint = fingerprint(pr)
+	c.prior = map[string]model.PR{pr.Key(): old}
+	if got := c.classifyOne(context.Background(), pr); got.Action != model.ActionAwaitingReview {
+		t.Errorf("action = %q, want awaiting_review", got.Action)
+	}
+	before := fingerprint(pr)
+	pr.ReReviewRequested = false
+	if fingerprint(pr) == before {
+		t.Error("fingerprint must change when ReReviewRequested flips")
+	}
+}

@@ -110,6 +110,53 @@ const (
 	// triggers secondary limits.
 	DefaultGitHubRequestSpacing = 250 * time.Millisecond
 
+	// DefaultRevisitFactor is the idle-age back-off for the revisit schedule: an
+	// item with no activity since its last crawl is revisited at most every
+	// factor × idle age (clamped to the min and max intervals). 1/12 gives a
+	// day-idle item a 2-hour interval. 0 turns the schedule off. Applies to PRs
+	// and issues alike unless set separately. Illustrative, not derived; tune it
+	// against the per-run request count.
+	DefaultRevisitFactor = 1.0 / 12
+
+	// DefaultRevisitMin is the shortest revisit interval. 0 lets a recently
+	// active item be revisited every run.
+	DefaultRevisitMin = time.Duration(0)
+
+	// DefaultSubmitterRevisitMax caps an authored PR's revisit interval short:
+	// CI outcome and mergeability change without bumping a PR's updated_at.
+	DefaultSubmitterRevisitMax = 12 * time.Hour
+
+	// DefaultReviewerRevisitMax caps a reviewed PR's revisit interval long: its
+	// verdict rarely moves without new activity.
+	DefaultReviewerRevisitMax = 7 * 24 * time.Hour
+
+	// DefaultIssueRevisitMax caps an issue's revisit interval.
+	DefaultIssueRevisitMax = 7 * 24 * time.Hour
+
+	// DefaultGraphQLSearch runs the tracked-item searches through GraphQL,
+	// which draws on its own point budget rather than the REST search
+	// limit that throttled runs.
+	DefaultGraphQLSearch = true
+
+	// DefaultGraphQLBatchSize is how many due items one batched GraphQL read
+	// fetches; 0 reads each item through REST. Kept modest so one query stays
+	// well inside GitHub's per-query node and timeout limits.
+	DefaultGraphQLBatchSize = 10
+
+	// MaxGraphQLBatchSize bounds the batch: each PR can ask for a few
+	// thousand nodes (comments, reviews, timeline, threads, check runs), and
+	// GitHub refuses a query over 500,000.
+	MaxGraphQLBatchSize = 50
+
+	// DefaultCrawlCap is how many due items one run may crawl, per entity.
+	// 0 means no cap: every due item is crawled.
+	DefaultCrawlCap = 0
+
+	// DefaultCrawlReserveShare is the share of a crawl cap reserved for the
+	// most overdue items, so a cap exceeded on every run cannot starve the
+	// idlest ones. A guess, not derived; tune it against the request count.
+	DefaultCrawlReserveShare = 0.2
+
 	// DefaultNotifyTimeout bounds the notification hook subprocess (TDD 9.4,
 	// 9.5). Short by design: the hook is a fire-and-forget desktop notification
 	// trigger, not a task the run should wait long on, and a slow/hung hook
@@ -176,6 +223,18 @@ const (
 	EnvProseDiffProvider       = "GSB_PROSE_DIFF_PROVIDER"
 	EnvProseDiffModel          = "GSB_PROSE_DIFF_MODEL"
 	EnvProseDiffTimeout        = "GSB_PROSE_DIFF_TIMEOUT"
+	EnvPRRevisitFactor         = "GSB_PR_REVISIT_FACTOR"
+	EnvPRRevisitMin            = "GSB_PR_REVISIT_MIN"
+	EnvSubmitterRevisitMax     = "GSB_SUBMITTER_REVISIT_MAX"
+	EnvReviewerRevisitMax      = "GSB_REVIEWER_REVISIT_MAX"
+	EnvIssueRevisitFactor      = "GSB_ISSUE_REVISIT_FACTOR"
+	EnvIssueRevisitMin         = "GSB_ISSUE_REVISIT_MIN"
+	EnvIssueRevisitMax         = "GSB_ISSUE_REVISIT_MAX"
+	EnvGraphQLSearch           = "GSB_GRAPHQL_SEARCH"
+	EnvGraphQLBatchSize        = "GSB_GRAPHQL_BATCH_SIZE"
+	EnvPRCrawlCap              = "GSB_PR_CRAWL_CAP"
+	EnvIssueCrawlCap           = "GSB_ISSUE_CRAWL_CAP"
+	EnvCrawlReserveShare       = "GSB_CRAWL_RESERVE_SHARE"
 )
 
 // Config is the validated runtime configuration for one invocation.
@@ -249,6 +308,29 @@ type Config struct {
 	StorePath  string
 	OutputPath string
 
+	// The revisit schedule: a live item with no activity since its last crawl
+	// is re-crawled at most every clamp(factor × idle age, min, max). PRs share
+	// a factor and minimum, with a maximum per role; issues have their own.
+	// A factor of 0 turns the schedule off for that entity.
+	PRRevisitFactor     float64
+	PRRevisitMin        time.Duration
+	SubmitterRevisitMax time.Duration
+	ReviewerRevisitMax  time.Duration
+	IssueRevisitFactor  float64
+	IssueRevisitMin     time.Duration
+	IssueRevisitMax     time.Duration
+
+	// GraphQLSearch runs the searches through GraphQL; GraphQLBatchSize is
+	// how many due items one batched GraphQL read fetches (0 = REST reads).
+	GraphQLSearch    bool
+	GraphQLBatchSize int
+
+	// PRCrawlCap and IssueCrawlCap bound how many due items one run crawls
+	// (0 = no cap); CrawlReserveShare of each cap goes to the most overdue.
+	PRCrawlCap        int
+	IssueCrawlCap     int
+	CrawlReserveShare float64
+
 	// NotifyHook, when non-empty, is a shell command the tool writes a JSON
 	// change payload to on stdin after a run in which at least one open PR or
 	// issue required a fresh provider judgment (TDD 9.1, 9.4). Empty (the
@@ -313,6 +395,18 @@ func Default() Config {
 		NotifyTimeout:                 DefaultNotifyTimeout,
 		FallbackProviderTimeout:       DefaultFallbackProviderTimeout,
 		ProseDiffTimeout:              DefaultProseDiffTimeout,
+		PRRevisitFactor:               DefaultRevisitFactor,
+		PRRevisitMin:                  DefaultRevisitMin,
+		SubmitterRevisitMax:           DefaultSubmitterRevisitMax,
+		ReviewerRevisitMax:            DefaultReviewerRevisitMax,
+		IssueRevisitFactor:            DefaultRevisitFactor,
+		IssueRevisitMin:               DefaultRevisitMin,
+		IssueRevisitMax:               DefaultIssueRevisitMax,
+		GraphQLSearch:                 DefaultGraphQLSearch,
+		GraphQLBatchSize:              DefaultGraphQLBatchSize,
+		PRCrawlCap:                    DefaultCrawlCap,
+		IssueCrawlCap:                 DefaultCrawlCap,
+		CrawlReserveShare:             DefaultCrawlReserveShare,
 	}
 }
 
@@ -385,6 +479,13 @@ func Load(getenv func(string) string) (Config, error) {
 		// field names the skip, so invert.
 		c.SkipFloorNotes = !b
 	}
+	if v := getenv(EnvGraphQLSearch); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: invalid bool %q: %w", EnvGraphQLSearch, v, err)
+		}
+		c.GraphQLSearch = b
+	}
 	if v := getenv(EnvIncludeTerminal); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -414,6 +515,57 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: invalid duration %q: %w", EnvProseDiffTimeout, v, err)
 		}
 		c.ProseDiffTimeout = d
+	}
+
+	for _, f := range []struct {
+		env string
+		dst *float64
+	}{
+		{EnvPRRevisitFactor, &c.PRRevisitFactor},
+		{EnvIssueRevisitFactor, &c.IssueRevisitFactor},
+		{EnvCrawlReserveShare, &c.CrawlReserveShare},
+	} {
+		if v := getenv(f.env); v != "" {
+			x, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s: invalid number %q: %w", f.env, v, err)
+			}
+			*f.dst = x
+		}
+	}
+	for _, f := range []struct {
+		env string
+		dst *time.Duration
+	}{
+		{EnvPRRevisitMin, &c.PRRevisitMin},
+		{EnvSubmitterRevisitMax, &c.SubmitterRevisitMax},
+		{EnvReviewerRevisitMax, &c.ReviewerRevisitMax},
+		{EnvIssueRevisitMin, &c.IssueRevisitMin},
+		{EnvIssueRevisitMax, &c.IssueRevisitMax},
+	} {
+		if v := getenv(f.env); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s: invalid duration %q: %w", f.env, v, err)
+			}
+			*f.dst = d
+		}
+	}
+	for _, f := range []struct {
+		env string
+		dst *int
+	}{
+		{EnvPRCrawlCap, &c.PRCrawlCap},
+		{EnvIssueCrawlCap, &c.IssueCrawlCap},
+		{EnvGraphQLBatchSize, &c.GraphQLBatchSize},
+	} {
+		if v := getenv(f.env); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s: invalid integer %q: %w", f.env, v, err)
+			}
+			*f.dst = n
+		}
 	}
 
 	if err := c.Validate(); err != nil {
@@ -483,6 +635,24 @@ func (c Config) Validate() error {
 	}
 	if c.OutputPath == "" {
 		return fmt.Errorf("output path is empty")
+	}
+	if c.PRRevisitFactor < 0 || c.IssueRevisitFactor < 0 {
+		return fmt.Errorf("revisit factors must be >= 0")
+	}
+	if c.PRRevisitMin < 0 || c.IssueRevisitMin < 0 {
+		return fmt.Errorf("revisit minimum intervals must be >= 0")
+	}
+	if c.SubmitterRevisitMax < c.PRRevisitMin || c.ReviewerRevisitMax < c.PRRevisitMin || c.IssueRevisitMax < c.IssueRevisitMin {
+		return fmt.Errorf("each revisit maximum interval must be >= its minimum interval")
+	}
+	if c.GraphQLBatchSize < 0 || c.GraphQLBatchSize > MaxGraphQLBatchSize {
+		return fmt.Errorf("graphql batch size must be between 0 and %d, got %d", MaxGraphQLBatchSize, c.GraphQLBatchSize)
+	}
+	if c.PRCrawlCap < 0 || c.IssueCrawlCap < 0 {
+		return fmt.Errorf("crawl caps must be >= 0 (0 = no cap)")
+	}
+	if c.CrawlReserveShare < 0 || c.CrawlReserveShare > 1 {
+		return fmt.Errorf("crawl reserve share must be between 0 and 1, got %v", c.CrawlReserveShare)
 	}
 	if c.NotifyHook != "" && c.NotifyTimeout <= 0 {
 		return fmt.Errorf("notify timeout must be positive when a notify hook is configured, got %s", c.NotifyTimeout)

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +35,19 @@ type Client struct {
 	// incomplete (TDD 1.2a). The zero value retries nothing.
 	searchRetry IncompleteSearchPolicy
 	sleep       func(ctx context.Context, d time.Duration) error
+
+	// acq is the revisit schedule and crawl caps (zero: crawl everything).
+	acq AcquisitionPolicy
+	// gql chooses which reads go through GraphQL (zero: all REST).
+	gql GraphQLPolicy
+	// graphqlURL overrides the GraphQL endpoint; empty means GitHub's.
+	graphqlURL string
+
+	// stats counts every request the transport sends (TDD 1.8). nil in tests
+	// that build a Client without NewClient.
+	stats *requestStats
+	// now is injectable for tests; nil means time.Now.
+	now func() time.Time
 }
 
 // NewClient builds an authenticated read-only client from a bearer token and
@@ -43,8 +57,9 @@ func NewClient(ctx context.Context, token string, policy RateLimitPolicy, search
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
 	// The throttle sits outside the auth transport so a replayed request is
 	// re-authenticated, and every request (REST and GraphQL) shares one pacing.
-	httpClient := &http.Client{Transport: newThrottleTransport(
-		&oauth2.Transport{Source: ts, Base: http.DefaultTransport}, policy, log)}
+	throttle := newThrottleTransport(
+		&oauth2.Transport{Source: ts, Base: http.DefaultTransport}, policy, log)
+	httpClient := &http.Client{Transport: throttle}
 	rest := gh.NewClient(httpClient)
 
 	user, _, err := rest.Users.Get(ctx, "")
@@ -54,7 +69,7 @@ func NewClient(ctx context.Context, token string, policy RateLimitPolicy, search
 	if user.Login == nil {
 		return nil, fmt.Errorf("authenticated user has no login")
 	}
-	return &Client{rest: rest, http: httpClient, login: user.GetLogin(), searchRetry: search}, nil
+	return &Client{rest: rest, http: httpClient, login: user.GetLogin(), searchRetry: search, stats: throttle.stats}, nil
 }
 
 // Login returns the authenticated operator's login.
@@ -74,6 +89,18 @@ func (c *Client) Login() string { return c.login }
 // calls are spent on it (TDD 1.5). When true, every discovered PR is crawled
 // afresh regardless of its stored state (a deliberate deep run).
 //
+// A live PR the store already tracks is crawled only when due: when its search
+// updated_at is newer than its last_queried, when a hard fact the searches
+// show (role, a pending review request) differs from the store, when its stored
+// verdict is unverified, or when its idle-age revisit interval has elapsed. At
+// most the configured cap of due PRs is crawled; the rest are carried. Carried
+// records keep their stored verdict and last_queried. A deep run ignores both
+// the schedule and the cap.
+//
+// Outside a deep run the reviewed-by search lists only open PRs. A stored
+// terminal PR no search lists is carried forward; a stored live one is fetched
+// individually and kept only if it has since merged or closed.
+//
 // pins are the operator's standing pin instructions. After the search-derived
 // set is assembled, each pin is applied (decisions P.1–P.3): a pinned PR the
 // searches already found has its role forced to the pinned value (pin wins,
@@ -81,18 +108,30 @@ func (c *Client) Login() string { return c.login }
 // is fetched and added under its pinned role. A pin whose PR 404s is logged and
 // skipped, never fatal (P.7). log carries these decisions; it must be non-nil.
 func (c *Client) FetchTracked(ctx context.Context, prior map[string]model.PR, includeTerminal bool, pins []model.PinnedPR, log *slog.Logger) ([]model.PR, error) {
+	// Every item crawled this run records the moment acquisition began, so any
+	// activity during the crawl is still newer than its last_queried next run.
+	runStart := c.clock()
+
 	authored, err := c.searchPRs(ctx, fmt.Sprintf("is:pr author:%s", c.login), model.RoleSubmitter)
 	if err != nil {
 		return nil, fmt.Errorf("fetch authored PRs: %w", err)
 	}
-	// review-requested captures both current and past review requests via the
-	// reviewed-by/review-requested qualifiers; review-requested covers pending,
-	// reviewed-by covers acted-on.
+	// review-requested covers pending requests, reviewed-by acted-on ones.
 	reviewReq, err := c.searchPRs(ctx, fmt.Sprintf("is:pr review-requested:%s", c.login), model.RoleReviewer)
 	if err != nil {
 		return nil, fmt.Errorf("fetch review-requested PRs: %w", err)
 	}
-	reviewed, err := c.searchPRs(ctx, fmt.Sprintf("is:pr reviewed-by:%s", c.login), model.RoleReviewer)
+	// reviewed-by is narrowed to open PRs: unfiltered it spans the operator's
+	// whole review history and is the search likeliest to time out. Terminal
+	// PRs are carried from the store instead, and a stored open PR this search
+	// no longer lists is checked individually below. A deep run keeps the full
+	// history, which also re-checks every terminal reviewer PR's role.
+	reviewedQuery := fmt.Sprintf("is:pr reviewed-by:%s", c.login)
+	narrowed := !includeTerminal
+	if narrowed {
+		reviewedQuery += " is:open"
+	}
+	reviewed, err := c.searchPRs(ctx, reviewedQuery, model.RoleReviewer)
 	if err != nil {
 		return nil, fmt.Errorf("fetch reviewed PRs: %w", err)
 	}
@@ -131,7 +170,15 @@ func (c *Client) FetchTracked(ctx context.Context, prior map[string]model.PR, in
 	add(reviewReq)
 	add(reviewed)
 
+	pinRole := make(map[string]model.Role, len(pins))
+	for _, pin := range pins {
+		pinRole[pin.Key()] = pin.Role
+	}
+
 	out := make([]model.PR, 0, len(order))
+	var pending []*model.PR
+	var cands []crawlCandidate
+	scheduled := map[string]bool{}
 	for _, k := range order {
 		p := byKey[k]
 		// Terminal-skip: if the store already has this PR as merged or closed
@@ -140,7 +187,7 @@ func (c *Client) FetchTracked(ctx context.Context, prior map[string]model.PR, in
 		// judged verdict (bucket, close_reason, priority, companion, emoji) and
 		// the terminal state will not change (TDD 1.5).
 		if !includeTerminal {
-			if old, ok := prior[k]; ok && (old.Bucket == model.BucketMerged || old.Bucket == model.BucketClosed) {
+			if old, ok := prior[k]; ok && isTerminal(old) {
 				// The prior record is authoritative for the judged verdict and
 				// skips GitHub, but role is re-derived every run from the fresh
 				// searches (submitter wins), not carried from the stored record.
@@ -148,28 +195,192 @@ func (c *Client) FetchTracked(ctx context.Context, prior map[string]model.PR, in
 				// reviewer during a timed-out author: search (ANTI-PATTERNS #11),
 				// which the searches now correctly resolve as submitter — must
 				// self-correct rather than stay wrong forever behind the skip.
-				carried := old
-				carried.Role = p.Role
-				// GitHubState is not persisted; restore it from the cached
-				// bucket so classification routes the carried record to the
-				// correct immutable-floor handler (not the open path).
-				if carried.Bucket == model.BucketMerged {
-					carried.GitHubState = model.GitHubStateMerged
-				} else {
-					carried.GitHubState = model.GitHubStateClosed
-				}
-				out = append(out, carried)
+				out = append(out, carryTerminal(old, p.Role))
 				continue
 			}
+			// A live item the store already tracks is crawled only when due
+			// (activity gate plus idle-age revisit schedule).
+			if old, ok := prior[k]; ok && p.GitHubState == model.GitHubStateOpen {
+				role := p.Role
+				if r, pinned := pinRole[k]; pinned {
+					role = r
+				}
+				cands = append(cands, assess(prCrawlState(old, *p, role), c.acq.revisitFor(role), runStart))
+				scheduled[k] = true
+			}
 		}
-		if err := c.attachEventTrail(ctx, p); err != nil {
-			return nil, fmt.Errorf("assemble event trail for %s: %w", p.Key(), err)
-		}
-		out = append(out, *p)
+		pending = append(pending, p)
 	}
 
+	chosen := selectCrawl(cands, c.acq.PRCap)
+	var idle, culled int
+	var toCrawl []*model.PR
+	var crawlAt []int
+	for _, p := range pending {
+		k := p.Key()
+		if scheduled[k] && !chosen[k] {
+			if isDue(cands, k) {
+				culled++
+			} else {
+				idle++
+			}
+			out = append(out, carryOpen(prior[k], *p))
+			continue
+		}
+		p.LastQueried = runStart
+		crawlAt = append(crawlAt, len(out))
+		toCrawl = append(toCrawl, p)
+		out = append(out, model.PR{}) // filled once read, keeping search order
+	}
+	if err := c.readPRs(ctx, toCrawl, log); err != nil {
+		return nil, err
+	}
+	for i, p := range toCrawl {
+		out[crawlAt[i]] = *p
+	}
+	crawled := len(toCrawl)
+
+	if narrowed {
+		recovered, err := c.recoverUnlisted(ctx, prior, byKey, pinRole, runStart, log)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, recovered...)
+	}
+
+	log.Info("pr crawl decision", "crawled", crawled, "skipped_idle", idle, "culled_by_cap", culled,
+		"cap", c.acq.PRCap.Cap)
 	return c.applyPins(ctx, out, prior, includeTerminal, pins, log)
 }
+
+// isTerminal reports whether a stored PR is merged or closed.
+func isTerminal(p model.PR) bool {
+	return p.Bucket == model.BucketMerged || p.Bucket == model.BucketClosed
+}
+
+// carryTerminal returns a stored terminal record to pass through this run
+// unchanged under role. GitHubState is not persisted; it is restored from the
+// cached bucket so classification routes the record to the correct
+// immutable-floor handler (not the open path).
+func carryTerminal(old model.PR, role model.Role) model.PR {
+	carried := old
+	carried.Role = role
+	if carried.Bucket == model.BucketMerged {
+		carried.GitHubState = model.GitHubStateMerged
+	} else {
+		carried.GitHubState = model.GitHubStateClosed
+	}
+	return carried
+}
+
+// carryOpen returns a stored live record that this run does not crawl. Its
+// verdict and last_queried stay as stored; the facts the searches supplied
+// fresh (role, a pending review request) are taken from this run. Carried
+// tells classification to keep the stored verdict rather than re-judge an
+// empty trail, while still letting it age into stale.
+func carryOpen(old model.PR, searched model.PR) model.PR {
+	carried := old
+	carried.Role = searched.Role
+	carried.ReviewRequested = searched.ReviewRequested
+	carried.GitHubState = model.GitHubStateOpen
+	carried.Carried = true
+	return carried
+}
+
+// prCrawlState gathers what the crawl decision reads for a stored live PR the
+// searches listed again. A role change, or a pending review request that does
+// not match the stored disposition, is a changed hard fact and forces a crawl.
+func prCrawlState(old, searched model.PR, role model.Role) crawlState {
+	last := old.LastActivity
+	if last.IsZero() {
+		last = old.Created
+	}
+	changed := role != old.Role
+	if role == model.RoleReviewer && old.Bucket == model.BucketOpen {
+		storedRequested := old.Action == model.ActionAwaitingReview
+		changed = changed || storedRequested != searched.ReviewRequested
+	}
+	return crawlState{
+		key:          old.Key(),
+		lastQueried:  old.LastQueried,
+		lastActivity: last,
+		updated:      searched.SearchUpdated,
+		untrusted:    old.Unverified,
+		changed:      changed,
+	}
+}
+
+// isDue reports whether the candidate keyed k was due this run.
+func isDue(cands []crawlCandidate, k string) bool {
+	for _, c := range cands {
+		if c.key == k {
+			return c.due
+		}
+	}
+	return false
+}
+
+// recoverUnlisted handles the stored PRs no search listed this run, which the
+// narrowed reviewed-by search makes routine. A stored terminal PR is carried
+// forward under its stored role. A stored live PR may have merged or closed
+// since: it is fetched individually, crawled if it has, and dropped if it is
+// still open (it has left the tracked scope) or no longer visible. Pinned PRs
+// are left to applyPins.
+func (c *Client) recoverUnlisted(ctx context.Context, prior map[string]model.PR, listed map[string]*model.PR, pinned map[string]model.Role, runStart time.Time, log *slog.Logger) ([]model.PR, error) {
+	keys := make([]string, 0, len(prior))
+	for k := range prior {
+		if _, ok := listed[k]; ok {
+			continue
+		}
+		if _, ok := pinned[k]; ok {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var out []model.PR
+	for _, k := range keys {
+		old := prior[k]
+		if isTerminal(old) {
+			out = append(out, carryTerminal(old, old.Role))
+			continue
+		}
+		p := model.PR{Repo: old.Repo, Number: old.Number, Title: old.Title, URL: old.URL,
+			Role: old.Role, Created: old.Created}
+		facts, err := c.getPull(ctx, &p)
+		if err != nil {
+			if isNotFound(err) {
+				log.Info("dropping unlisted PR GitHub no longer shows", "pr", k)
+				continue
+			}
+			return nil, fmt.Errorf("check unlisted %s: %w", k, err)
+		}
+		if p.GitHubState == model.GitHubStateOpen {
+			log.Debug("dropping unlisted open PR, out of tracked scope", "pr", k)
+			continue
+		}
+		p.LastQueried = runStart
+		if err := c.attachTrailFrom(ctx, &p, facts); err != nil {
+			return nil, fmt.Errorf("assemble event trail for %s: %w", k, err)
+		}
+		log.Info("unlisted PR has closed since last run", "pr", k, "state", p.GitHubState)
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// clock returns the client's current time.
+func (c *Client) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// SetAcquisitionPolicy sets the revisit schedule and per-run crawl caps. The
+// zero policy crawls every live item every run.
+func (c *Client) SetAcquisitionPolicy(p AcquisitionPolicy) { c.acq = p }
 
 // applyPins force-applies each operator pin onto the search-derived set. Role is
 // decided in this one place, after the search-merge and its incomplete-results
@@ -209,15 +420,8 @@ func (c *Client) applyPins(ctx context.Context, out []model.PR, prior map[string
 		// in out; a pin for a terminal PR not in the search set still needs a
 		// fetch here unless prior holds it as terminal and terminal-skip is on.
 		if !includeTerminal {
-			if old, ok := prior[pin.Key()]; ok && (old.Bucket == model.BucketMerged || old.Bucket == model.BucketClosed) {
-				carried := old
-				carried.Role = pin.Role
-				if carried.Bucket == model.BucketMerged {
-					carried.GitHubState = model.GitHubStateMerged
-				} else {
-					carried.GitHubState = model.GitHubStateClosed
-				}
-				out = append(out, carried)
+			if old, ok := prior[pin.Key()]; ok && isTerminal(old) {
+				out = append(out, carryTerminal(old, pin.Role))
 				index[pin.Key()] = len(out) - 1
 				continue
 			}
@@ -267,27 +471,20 @@ func isNotFound(err error) bool {
 // same as any other search failure — rather than proceeding on a result set
 // that is known, in the moment, to not be the whole answer.
 func (c *Client) searchPRs(ctx context.Context, query string, role model.Role) ([]model.PR, error) {
-	opts := &gh.SearchOptions{ListOptions: gh.ListOptions{PerPage: 100}}
+	issues, err := c.searchAll(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 	var out []model.PR
-	for {
-		res, resp, err := c.searchPage(ctx, query, opts)
+	for _, issue := range issues {
+		if issue.PullRequestLinks == nil {
+			continue // not a PR
+		}
+		pr, err := prFromIssue(issue, role)
 		if err != nil {
 			return nil, err
 		}
-		for _, issue := range res.Issues {
-			if issue.PullRequestLinks == nil {
-				continue // not a PR
-			}
-			pr, err := prFromIssue(issue, role)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, pr)
-		}
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
+		out = append(out, pr)
 	}
 	return out, nil
 }
@@ -307,6 +504,8 @@ func prFromIssue(issue *gh.Issue, role model.Role) (model.PR, error) {
 		URL:     issue.GetHTMLURL(),
 		Role:    role,
 		Created: issue.GetCreatedAt().Time,
+		// updated_at feeds the activity gate at no extra request.
+		SearchUpdated: issue.GetUpdatedAt().Time,
 	}
 
 	// Determine raw state. The issue search reports state open/closed; merged is
@@ -347,109 +546,200 @@ func repoFromURL(htmlURL string) (string, error) {
 // changes, each carrying its author and a role hint. It also records the raw
 // merged/closed state from the PR resource as authoritative.
 func (c *Client) attachEventTrail(ctx context.Context, p *model.PR) error {
-	owner, name, err := splitRepo(p.Repo)
+	facts, err := c.getPull(ctx, p)
 	if err != nil {
 		return err
 	}
+	return c.attachTrailFrom(ctx, p, facts)
+}
 
-	// Authoritative PR resource: refine the raw state (merged supersedes closed).
+// pullFacts is what the trail needs from the PR resource itself, whichever API
+// supplied it.
+type pullFacts struct {
+	Title, URL, Author string
+	Created, Updated   time.Time
+	Merged             bool
+	Closed             bool
+	MergedAt, ClosedAt *time.Time
+	Mergeable          *bool
+	MergeableState     string
+	PendingReviewers   bool
+	// RequestedReviewers are the users GitHub has a pending review request
+	// on. A reviewer here has been asked again since their last review.
+	RequestedReviewers []string
+	HeadSHA            string
+}
+
+func pullFactsFromREST(pull *gh.PullRequest) pullFacts {
+	f := pullFacts{
+		Title:          pull.GetTitle(),
+		URL:            pull.GetHTMLURL(),
+		Author:         pull.GetUser().GetLogin(),
+		Created:        pull.GetCreatedAt().Time,
+		Updated:        pull.GetUpdatedAt().Time,
+		Merged:         pull.GetMerged(),
+		Closed:         strings.EqualFold(pull.GetState(), "closed"),
+		Mergeable:      pull.Mergeable,
+		MergeableState: pull.GetMergeableState(),
+		// RequestedReviewers/RequestedTeams list who GitHub currently has a
+		// pending request on.
+		PendingReviewers: len(pull.RequestedReviewers) > 0 || len(pull.RequestedTeams) > 0,
+		HeadSHA:          pull.GetHead().GetSHA(),
+	}
+	for _, u := range pull.RequestedReviewers {
+		f.RequestedReviewers = append(f.RequestedReviewers, u.GetLogin())
+	}
+	if pull.MergedAt != nil {
+		t := pull.GetMergedAt().Time
+		f.MergedAt = &t
+	}
+	if pull.ClosedAt != nil {
+		t := pull.GetClosedAt().Time
+		f.ClosedAt = &t
+	}
+	return f
+}
+
+// getPull fetches the authoritative PR resource and records its identifying
+// fields and raw state (and, for an open PR, mergeability) on p.
+func (c *Client) getPull(ctx context.Context, p *model.PR) (pullFacts, error) {
+	ctx = withRequestKind(ctx, requestKindPR)
+	owner, name, err := splitRepo(p.Repo)
+	if err != nil {
+		return pullFacts{}, err
+	}
 	pull, _, err := c.rest.PullRequests.Get(ctx, owner, name, p.Number)
 	if err != nil {
-		return fmt.Errorf("get PR: %w", err)
+		return pullFacts{}, fmt.Errorf("get PR: %w", err)
 	}
+	f := pullFactsFromREST(pull)
+	applyPull(p, f)
+	return f, nil
+}
+
+// applyPull records the PR resource's identifying fields and raw state on p
+// (merged supersedes closed).
+func applyPull(p *model.PR, f pullFacts) {
 	// Backfill identifying fields a search result would normally supply. A
 	// pinned PR that no search discovered (Case B) arrives here with only
 	// repo/number/role set, so populate title, URL, and created date from the
 	// authoritative PR resource. For a search-derived PR these are already set
 	// and left untouched.
 	if p.Title == "" {
-		p.Title = pull.GetTitle()
+		p.Title = f.Title
 	}
 	if p.URL == "" {
-		p.URL = pull.GetHTMLURL()
+		p.URL = f.URL
 	}
 	if p.Created.IsZero() {
-		p.Created = pull.GetCreatedAt().Time
+		p.Created = f.Created
 	}
-	if pull.GetMerged() {
+	switch {
+	case f.Merged:
 		p.GitHubState = model.GitHubStateMerged
-		if pull.MergedAt != nil {
-			t := pull.GetMergedAt().Time
-			p.MergedAt = &t
+		if f.MergedAt != nil {
+			p.MergedAt = f.MergedAt
 		}
-	} else if strings.EqualFold(pull.GetState(), "closed") {
+	case f.Closed:
 		p.GitHubState = model.GitHubStateClosed
-		if pull.ClosedAt != nil {
-			t := pull.GetClosedAt().Time
-			p.ClosedAt = &t
+		if f.ClosedAt != nil {
+			p.ClosedAt = f.ClosedAt
 		}
-	} else {
+	default:
 		p.GitHubState = model.GitHubStateOpen
-		// Mergeable is populated by the single-PR Get (not by search); it is
+		// Mergeable is populated by the single-PR read (not by search); it is
 		// nil while GitHub is still computing it. false means the PR conflicts
 		// with its base branch, which drives the conflicted action for
 		// submitter PRs (classify). Only meaningful for open PRs.
-		if pull.Mergeable != nil {
-			m := pull.GetMergeable()
+		if f.Mergeable != nil {
+			m := *f.Mergeable
 			p.Mergeable = &m
 		}
-		// MergeableState is GitHub's own richer verdict on the same Get call
-		// (no extra cost): "blocked" means an unmet branch-protection
-		// requirement, distinct from "dirty" (conflicts, mirrors Mergeable),
-		// and drives the deterministic merge-blocked action (classify).
-		p.MergeableState = pull.GetMergeableState()
-		// PendingReviewers is read off the same Get call (no extra cost):
-		// RequestedReviewers/RequestedTeams list who GitHub currently has a
-		// pending request on. A non-empty list disambiguates a submitter PR's
-		// merge-blocked state (classify/render ballWithSubmitter) — the block
-		// is not the author's to clear while a requested reviewer has not yet
-		// acted.
-		p.PendingReviewers = len(pull.RequestedReviewers) > 0 || len(pull.RequestedTeams) > 0
+		// MergeableState is GitHub's own richer verdict: "blocked" means an
+		// unmet branch-protection requirement, distinct from "dirty"
+		// (conflicts, mirrors Mergeable), and drives the deterministic
+		// merge-blocked action (classify).
+		p.MergeableState = f.MergeableState
+		// A pending review request disambiguates a submitter PR's merge-blocked
+		// state (classify/render ballWithSubmitter): the block is not the
+		// author's to clear while a requested reviewer has not yet acted.
+		p.PendingReviewers = f.PendingReviewers
 	}
+}
 
-	var events []model.Event
-	events = append(events, model.Event{
+// prParts is everything a PR's trail is assembled from, as either the REST
+// reads or a batched GraphQL read gathered it.
+type prParts struct {
+	facts     pullFacts
+	comments  []*gh.IssueComment
+	reviews   []*gh.PullRequestReview
+	timeline  []*gh.Timeline
+	checkRuns []*gh.CheckRun
+	threads   reviewThreadsResult
+	// headCommitted is when the head commit was committed: the latest push,
+	// merges from the base branch included. Zero when unknown.
+	headCommitted time.Time
+}
+
+// attachTrailFrom assembles p's event trail around an already-fetched PR
+// resource, reading the rest through REST.
+func (c *Client) attachTrailFrom(ctx context.Context, p *model.PR, f pullFacts) error {
+	ctx = withRequestKind(ctx, requestKindPR)
+	owner, name, err := splitRepo(p.Repo)
+	if err != nil {
+		return err
+	}
+	parts := prParts{facts: f}
+	if parts.comments, err = c.listComments(ctx, owner, name, p.Number); err != nil {
+		return err
+	}
+	if parts.reviews, err = c.listReviews(ctx, owner, name, p.Number); err != nil {
+		return err
+	}
+	if parts.timeline, err = c.listTimeline(ctx, owner, name, p.Number); err != nil {
+		return err
+	}
+	parts.headCommitted = headCommitTime(parts.timeline, f.HeadSHA)
+	if p.GitHubState == model.GitHubStateOpen {
+		if f.HeadSHA != "" {
+			if parts.checkRuns, err = c.listCheckRuns(ctx, owner, name, f.HeadSHA); err != nil {
+				return err
+			}
+		}
+		if parts.threads, err = c.collectReviewThreads(ctx, owner, name, p.Number); err != nil {
+			return err
+		}
+	}
+	assemblePRTrail(p, parts)
+	return nil
+}
+
+// assemblePRTrail builds p's trail and the hard facts derived with it from
+// parts. It is the one place both read paths meet, so they cannot drift.
+func assemblePRTrail(p *model.PR, parts prParts) {
+	f := parts.facts
+	events := []model.Event{{
 		Timestamp: p.Created,
-		Author:    pull.GetUser().GetLogin(),
+		Author:    f.Author,
 		RoleHint:  "author",
 		Kind:      model.EventStateTransition,
 		Text:      "opened",
-	})
+	}}
+	events = append(events, commentEvents(parts.comments)...)
+	events = append(events, reviewEvents(parts.reviews)...)
+	events = append(events, timelineEvents(parts.timeline)...)
 
-	comments, err := c.collectComments(ctx, owner, name, p.Number)
-	if err != nil {
-		return err
-	}
-	events = append(events, comments...)
-
-	reviews, changesRequested, err := c.collectReviews(ctx, owner, name, p.Number, pull.GetUser().GetLogin())
-	if err != nil {
-		return err
-	}
-	events = append(events, reviews...)
-
-	timeline, err := c.collectTimeline(ctx, owner, name, p.Number)
-	if err != nil {
-		return err
-	}
-	events = append(events, timeline...)
-
-	// CI status: only meaningful for an open PR, and only when GitHub gives us a
-	// head SHA to query. Summarized as one latest-authoritative event so a stale
-	// comment mentioning an earlier failure no longer governs (TDD 1.4).
-	if p.GitHubState == model.GitHubStateOpen {
-		if sha := pull.GetHead().GetSHA(); sha != "" {
-			ciEvent, failing, err := c.collectCIStatus(ctx, owner, name, sha)
-			if err != nil {
-				return err
-			}
-			// Record the failing state as a fact in its own right, not only as
-			// trail prose: the classifier acts on it deterministically rather
-			// than trusting the model to read it out of the trail (TDD 4.10).
-			p.CIFailing = failing
-			if ciEvent != nil {
-				events = append(events, *ciEvent)
-			}
+	// CI status: only meaningful for an open PR with a head SHA. Summarized as
+	// one latest-authoritative event so a stale comment mentioning an earlier
+	// failure no longer governs (TDD 1.4).
+	if p.GitHubState == model.GitHubStateOpen && f.HeadSHA != "" {
+		ciEvent, failing := summarizeChecks(parts.checkRuns)
+		// Record the failing state as a fact in its own right, not only as
+		// trail prose: the classifier acts on it deterministically rather
+		// than trusting the model to read it out of the trail (TDD 4.10).
+		p.CIFailing = failing
+		if ciEvent != nil {
+			events = append(events, *ciEvent)
 		}
 	}
 
@@ -459,16 +749,18 @@ func (c *Client) attachEventTrail(ctx context.Context, p *model.PR) error {
 	// approval can coexist with open comments, so without this the trail cannot
 	// tell "approved and done" from "approved, feedback pending" (TDD 1.6).
 	if p.GitHubState == model.GitHubStateOpen {
-		res, err := c.collectReviewThreads(ctx, owner, name, p.Number)
-		if err != nil {
-			return err
-		}
+		res := parts.threads
 		p.UnresolvedThreads = countUnresolved(res.Threads)
-		p.ChangesRequested = changesRequested || res.Decision == "CHANGES_REQUESTED"
+		// A reviewer asked to review again since requesting changes holds the
+		// next move, though GitHub's decision still reads changes requested
+		// until they re-review (TDD 4.9b).
+		standing, reRequested := standingChangesRequested(parts.reviews, f.Author, f.RequestedReviewers)
+		p.ChangesRequested = standing || (res.Decision == "CHANGES_REQUESTED" && !reRequested)
+		p.ReReviewRequested = reRequested && !p.ChangesRequested
 		if ev := summarizeReviewThreads(res.Threads); ev != nil {
 			events = append(events, *ev)
 		}
-		if ev := summarizeReviewDecision(res.Decision, pull.GetUpdatedAt().Time); ev != nil {
+		if ev := summarizeReviewDecision(res.Decision, f.Updated, p.ReReviewRequested); ev != nil {
 			events = append(events, *ev)
 		}
 	}
@@ -476,32 +768,48 @@ func (c *Client) attachEventTrail(ctx context.Context, p *model.PR) error {
 	sort.SliceStable(events, func(i, j int) bool {
 		return events[i].Timestamp.Before(events[j].Timestamp)
 	})
-
 	p.Events = events
-	if len(events) > 0 {
-		p.LastActivity = events[len(events)-1].Timestamp
-	} else {
-		p.LastActivity = p.Created
-	}
-	return nil
+	p.LastActivity = lastActivity(events, parts.headCommitted)
 }
 
-func (c *Client) collectComments(ctx context.Context, owner, name string, number int) ([]model.Event, error) {
+// lastActivity is when someone last acted on the PR: the newest trail event or
+// push. The CI and review-decision summaries are left out, because their times
+// are set by GitHub's automation (a check re-run, any change bumping the PR's
+// updated time) rather than by anyone acting, and would otherwise keep an
+// abandoned PR from ever going stale (TDD 5.5).
+func lastActivity(events []model.Event, headCommitted time.Time) time.Time {
+	last := headCommitted
+	for _, e := range events {
+		if e.Kind == model.EventCIStatus || e.Kind == model.EventReviewDecision {
+			continue
+		}
+		if e.Timestamp.After(last) {
+			last = e.Timestamp
+		}
+	}
+	return last
+}
+
+// headCommitTime finds the head commit's committed time among the REST
+// timeline's committed entries; zero when it is not there.
+func headCommitTime(timeline []*gh.Timeline, sha string) time.Time {
+	for _, ev := range timeline {
+		if ev.GetEvent() == "committed" && sha != "" && ev.GetSHA() == sha && ev.Committer != nil {
+			return ev.Committer.GetDate().Time
+		}
+	}
+	return time.Time{}
+}
+
+func (c *Client) listComments(ctx context.Context, owner, name string, number int) ([]*gh.IssueComment, error) {
 	opts := &gh.IssueListCommentsOptions{ListOptions: gh.ListOptions{PerPage: 100}}
-	var out []model.Event
+	var out []*gh.IssueComment
 	for {
 		comments, resp, err := c.rest.Issues.ListComments(ctx, owner, name, number, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list comments: %w", err)
 		}
-		for _, cm := range comments {
-			out = append(out, model.Event{
-				Timestamp: cm.GetCreatedAt().Time,
-				Author:    cm.GetUser().GetLogin(),
-				Kind:      model.EventComment,
-				Text:      cm.GetBody(),
-			})
-		}
+		out = append(out, comments...)
 		if resp.NextPage == 0 {
 			break
 		}
@@ -510,14 +818,26 @@ func (c *Client) collectComments(ctx context.Context, owner, name string, number
 	return out, nil
 }
 
+func commentEvents(comments []*gh.IssueComment) []model.Event {
+	var out []model.Event
+	for _, cm := range comments {
+		out = append(out, model.Event{
+			Timestamp: cm.GetCreatedAt().Time,
+			Author:    cm.GetUser().GetLogin(),
+			Kind:      model.EventComment,
+			Text:      cm.GetBody(),
+		})
+	}
+	return out
+}
+
 // standingChangesRequested reports whether any reviewer other than the PR's
-// author currently stands on a CHANGES_REQUESTED verdict: that reviewer's most
-// recent verdict-bearing review (approved, changes requested, or dismissed) is
-// changes-requested. A later plain comment does not lift the verdict on GitHub,
-// so COMMENTED and PENDING reviews are ignored. Unlike GitHub's overall review
-// decision, this holds on repositories that do not require reviews, where the
-// decision is never reported.
-func standingChangesRequested(reviews []*gh.PullRequestReview, author string) bool {
+// author still stands on a changes-requested verdict: their latest verdict
+// requests changes and they have not been asked to review again since.
+// reRequested reports whether some reviewer's changes-requested verdict was
+// set aside that way. A pending request names a reviewer GitHub is waiting on;
+// GitHub clears it when they review, so it always postdates their last review.
+func standingChangesRequested(reviews []*gh.PullRequestReview, author string, requested []string) (standing, reRequested bool) {
 	latest := map[string]string{}
 	for _, rv := range reviews { // ListReviews is chronological
 		login := rv.GetUser().GetLogin()
@@ -529,52 +849,58 @@ func standingChangesRequested(reviews []*gh.PullRequestReview, author string) bo
 			latest[login] = s
 		}
 	}
-	for _, s := range latest {
-		if s == "CHANGES_REQUESTED" {
-			return true
+	for login, s := range latest {
+		if s != "CHANGES_REQUESTED" {
+			continue
+		}
+		if slices.ContainsFunc(requested, func(r string) bool { return strings.EqualFold(r, login) }) {
+			reRequested = true
+		} else {
+			standing = true
 		}
 	}
-	return false
+	return standing, reRequested
 }
 
-func (c *Client) collectReviews(ctx context.Context, owner, name string, number int, author string) ([]model.Event, bool, error) {
+func (c *Client) listReviews(ctx context.Context, owner, name string, number int) ([]*gh.PullRequestReview, error) {
 	opts := &gh.ListOptions{PerPage: 100}
-	var out []model.Event
 	var all []*gh.PullRequestReview
 	for {
 		reviews, resp, err := c.rest.PullRequests.ListReviews(ctx, owner, name, number, opts)
 		if err != nil {
-			return nil, false, fmt.Errorf("list reviews: %w", err)
+			return nil, fmt.Errorf("list reviews: %w", err)
 		}
 		all = append(all, reviews...)
-		for _, rv := range reviews {
-			out = append(out, model.Event{
-				Timestamp: rv.GetSubmittedAt().Time,
-				Author:    rv.GetUser().GetLogin(),
-				RoleHint:  "reviewer",
-				Kind:      model.EventReview,
-				Text:      fmt.Sprintf("%s: %s", strings.ToLower(rv.GetState()), rv.GetBody()),
-			})
-		}
 		if resp.NextPage == 0 {
 			break
 		}
 		opts.Page = resp.NextPage
 	}
-	return out, standingChangesRequested(all, author), nil
+	return all, nil
 }
 
-// collectCIStatus fetches the check-runs on the given head SHA and summarizes
-// them into a single latest-authoritative CI event, plus whether any check is
-// currently failing (which drives the deterministic CI flag, TDD 4.10). The event
-// is nil when the head has no check-runs (nothing to report). It is read-only.
-func (c *Client) collectCIStatus(ctx context.Context, owner, name, sha string) (*model.Event, bool, error) {
+func reviewEvents(reviews []*gh.PullRequestReview) []model.Event {
+	var out []model.Event
+	for _, rv := range reviews {
+		out = append(out, model.Event{
+			Timestamp: rv.GetSubmittedAt().Time,
+			Author:    rv.GetUser().GetLogin(),
+			RoleHint:  "reviewer",
+			Kind:      model.EventReview,
+			Text:      fmt.Sprintf("%s: %s", strings.ToLower(rv.GetState()), rv.GetBody()),
+		})
+	}
+	return out
+}
+
+// listCheckRuns fetches the check-runs on the given head SHA. It is read-only.
+func (c *Client) listCheckRuns(ctx context.Context, owner, name, sha string) ([]*gh.CheckRun, error) {
 	opts := &gh.ListCheckRunsOptions{ListOptions: gh.ListOptions{PerPage: 100}}
 	var runs []*gh.CheckRun
 	for {
 		res, resp, err := c.rest.Checks.ListCheckRunsForRef(ctx, owner, name, sha, opts)
 		if err != nil {
-			return nil, false, fmt.Errorf("list check runs: %w", err)
+			return nil, fmt.Errorf("list check runs: %w", err)
 		}
 		runs = append(runs, res.CheckRuns...)
 		if resp.NextPage == 0 {
@@ -582,8 +908,7 @@ func (c *Client) collectCIStatus(ctx context.Context, owner, name, sha string) (
 		}
 		opts.Page = resp.NextPage
 	}
-	ev, failing := summarizeChecks(runs)
-	return ev, failing, nil
+	return runs, nil
 }
 
 // summarizeChecks reduces a set of check-runs to one CI event and a failing flag.
@@ -640,26 +965,31 @@ func summarizeChecks(runs []*gh.CheckRun) (*model.Event, bool) {
 	}, len(failing) > 0
 }
 
-func (c *Client) collectTimeline(ctx context.Context, owner, name string, number int) ([]model.Event, error) {
+func (c *Client) listTimeline(ctx context.Context, owner, name string, number int) ([]*gh.Timeline, error) {
 	opts := &gh.ListOptions{PerPage: 100}
-	var out []model.Event
+	var out []*gh.Timeline
 	for {
 		timeline, resp, err := c.rest.Issues.ListIssueTimeline(ctx, owner, name, number, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list timeline: %w", err)
 		}
-		for _, ev := range timeline {
-			e, ok := timelineEvent(ev)
-			if ok {
-				out = append(out, e)
-			}
-		}
+		out = append(out, timeline...)
 		if resp.NextPage == 0 {
 			break
 		}
 		opts.Page = resp.NextPage
 	}
 	return out, nil
+}
+
+func timelineEvents(timeline []*gh.Timeline) []model.Event {
+	var out []model.Event
+	for _, ev := range timeline {
+		if e, ok := timelineEvent(ev); ok {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // timelineEvent maps a timeline entry to a trail event, keeping only the state

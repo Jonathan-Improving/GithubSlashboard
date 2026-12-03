@@ -8,11 +8,11 @@ change in front of you.
 
 | # | Functional area | Rubrics |
 |---|-----------------|---------|
-| 1 | GitHub data acquisition | 1.1 – 1.7 |
+| 1 | GitHub data acquisition | 1.1 – 1.28 |
 | 2 | YAML store (source of truth) | 2.1 – 2.6 |
 | 3 | Markdown rendering (pure sink) | 3.1 – 3.7 |
-| 4 | Status classification | 4.1 – 4.14, 4.7a, 4.13a |
-| 5 | Stale determination | 5.1 – 5.4 |
+| 4 | Status classification | 4.1 – 4.14, 4.7a, 4.9b, 4.13a |
+| 5 | Stale determination | 5.1 – 5.5 |
 | 6 | Provider / LLM hand-off | 6.1 – 6.20 |
 | 7 | Execution & portability | 7.1 – 7.2 |
 | 8 | Issue tracking | 8.1 – 8.9 |
@@ -35,6 +35,20 @@ reference them by name.
 - **`github_incomplete_search_retries` / `github_incomplete_search_pause`** — how many
   times an incomplete search page is re-asked before aborting (default 1; 0 = no
   retry), and the wait between attempts (default 5 seconds).
+- **`pr_revisit_factor` / `pr_revisit_min` / `submitter_revisit_max` /
+  `reviewer_revisit_max`** — the PR revisit schedule: an idle PR is revisited at
+  most every `factor × idle age`, clamped between the minimum and the role's
+  maximum interval. Defaults 1/12, 0, 12 hours and 7 days. A factor of 0 turns the
+  schedule off.
+- **`issue_revisit_factor` / `issue_revisit_min` / `issue_revisit_max`** — the same
+  schedule for issues. Defaults 1/12, 0 and 7 days.
+- **`pr_crawl_cap` / `issue_crawl_cap`** — how many due items one run may crawl.
+  Default 0 (no cap).
+- **`crawl_reserve_share`** — the share of a crawl cap reserved for the most
+  overdue items. Default 0.2.
+- **`graphql_search` / `graphql_batch_size`** — whether the tracked-item searches
+  run through GraphQL (default on), and how many due items one batched read
+  fetches (default 10; 0 = one REST read per item).
 - **`stale_age_threshold`** — duration of no activity after which a PR is Stale.
 - **`issue_stale_age_threshold`** — duration of no activity after which an *issue*
   is Stale. Distinct from the PR threshold because issues legitimately sit idle far
@@ -128,6 +142,135 @@ reference them by name.
 - **Then** the tool waits that long and retries, up to the configured retry count,
   and aborts non-destructively (1.2) only if the throttle persists or asks for
   longer than the cap
+
+### 1.8 A run reports how many requests it sent
+- **Given** a run that completes or aborts
+- **When** the run ends
+- **Then** its log states how many GitHub requests it sent, by kind, how many
+  throttle waits occurred, and the quota GitHub reports as remaining
+
+### 1.9 An item with no new activity is not re-crawled before its revisit is due
+- **Given** a tracked open or stale item that has not been active since it was
+  last crawled, and whose revisit is not yet due
+- **When** the next run acquires
+- **Then** the item is carried forward from the store with no per-item GitHub
+  request, and its judged verdict is unchanged
+
+### 1.10 New activity is always crawled at once
+- **Given** a tracked item with activity since it was last crawled
+- **When** the next run acquires
+- **Then** it is crawled that run, however recently or distantly it was last
+  crawled and whatever its revisit schedule says
+
+### 1.11 The longer an item has been idle, the less often it is revisited
+- **Given** two tracked items that have each been idle, the one longer than the
+  other
+- **When** their revisit intervals are compared
+- **Then** the longer-idle item's interval is the longer, never shorter than the
+  configured minimum interval nor longer than the configured maximum interval
+
+### 1.12 An item never crawled is crawled
+- **Given** a tracked item with no record of when it was last crawled
+- **When** the next run acquires
+- **Then** it is crawled, whatever its idle age
+
+### 1.13 A last-crawled time records only a successful crawl
+- **Given** a run that aborts before an item is crawled, or while crawling it
+- **When** the run ends
+- **Then** the store, including that item's last-crawled time, is unchanged (2.4)
+
+### 1.14 A skipped item still goes stale on schedule
+- **Given** an open item skipped this run whose idle age has now passed the stale
+  threshold
+- **When** the run classifies
+- **Then** the item is reported as stale, as if it had been crawled
+
+### 1.15 A row without a trusted verdict is never carried forward
+- **Given** a tracked item whose stored verdict is unverified
+- **When** the next run acquires
+- **Then** it is due again, however idle, so the row gets another chance
+
+### 1.16 A deep run ignores the schedule
+- **Given** the operator asks for a deliberate full crawl (1.5)
+- **When** the run acquires
+- **Then** every tracked item is crawled regardless of its revisit schedule or the
+  per-run cap
+
+### 1.17 The back-off is configurable and can be turned off
+- **Given** the configured back-off factor, minimum interval, and maximum interval
+- **When** the factor is zero
+- **Then** every non-terminal item is crawled every run
+
+### 1.18 A run crawls no more items than the configured cap
+- **Given** more tracked items are due than the configured per-run cap allows
+- **When** the run acquires
+- **Then** no more than the cap are crawled, the rest are carried forward from the
+  store, and the run is not aborted by the excess; a cap of zero means no cap
+
+### 1.19 When items are culled, the idlest go first
+- **Given** more items are due than the cap allows
+- **When** the run chooses which to crawl outside the share reserved for the most
+  overdue items (1.20)
+- **Then** items with activity since their last crawl come first, then the
+  remaining due items from least idle to most idle
+
+### 1.20 No due item is starved by the cap
+- **Given** a due set that exceeds the cap on every run, indefinitely
+- **When** runs repeat
+- **Then** every due item is nevertheless crawled within a bounded number of
+  runs, however idle it is
+
+### 1.21 A culled item stays due
+- **Given** an item due this run but culled by the cap
+- **When** the run ends
+- **Then** its last-crawled time is unchanged, so it is considered due again next
+  run
+
+### 1.22 A PR that closed since the last run is still reflected
+- **Given** a PR recorded as open that the searches no longer list because it has
+  merged or closed since
+- **When** the run acquires
+- **Then** its row moves to the merged or closed bucket rather than vanishing or
+  staying open
+
+### 1.23 A settled PR no search lists keeps its row
+- **Given** a PR the store records as merged or closed that no search lists this
+  run
+- **When** the run acquires
+- **Then** its stored row is kept, while a PR that is still open and that no
+  search lists is dropped from tracking
+
+### 1.24 How items are read does not change what the dashboard says
+- **Given** the same GitHub state for a set of tracked PRs and issues
+- **When** they are read in batches instead of one at a time
+- **Then** each item's event trail and hard facts (state, mergeability, pending
+  reviewers, failing CI, requested changes, unresolved threads, close reason) are
+  the same
+
+### 1.25 An item a batch cannot read whole is read the old way
+- **Given** a due item whose batched read fails, comes back empty, or holds only
+  part of its history
+- **When** the batch is processed
+- **Then** that item alone is read one request at a time, and the rest of its
+  batch is kept
+
+### 1.26 A search known to be short is never used
+- **Given** a search whose collected results number fewer than the total GitHub
+  reports for it
+- **When** the configured retries (`github_incomplete_search_retries`) are exhausted
+- **Then** acquisition fails without touching the store, exactly as for 1.2a
+
+### 1.27 A failing search falls back rather than failing the run
+- **Given** a search through the preferred API that errors
+- **When** the run acquires
+- **Then** the same search is answered through the other API, and the fallback is
+  logged
+
+### 1.28 A skipped item is shown as it was last seen
+- **Given** a live item the revisit schedule skips this run
+- **When** the dashboard is rendered
+- **Then** it sits in the same section, with the same markers, as on the run that
+  last crawled it
 
 ---
 
@@ -500,7 +643,8 @@ reference them by name.
   or dismissing review is a changes-request (a later plain comment does not lift
   it, and the decision alone is not enough because repositories that do not
   require reviews never report it) — even when every thread is resolved, since
-  the verdict holds until the reviewer re-reviews or is dismissed; unresolved
+  the verdict holds until the reviewer re-reviews, is dismissed, or is asked to
+  review again ([4.9b](#49b-a-re-requested-review-is-the-reviewers-move)); unresolved
   threads, when present, take precedence as Review Feedback, and the rendered
   note never claims unresolved feedback the PR does not have. A false positive
   costs one look at the PR; a miss leaves it ignored by both sides
@@ -510,6 +654,16 @@ reference them by name.
   the other author's to answer), surfaces even on a row that fell to `unverified`,
   loses to a merge conflict when both hold (the harder blocker), and does not
   override the Stale bucket or the merged/closed floors
+
+### 4.9b A re-requested review is the reviewer's move
+- **Given** an open PR the operator authored, where every reviewer who requested
+  changes has since been asked by the author to review again, and no review
+  thread is left unresolved
+- **When** classified
+- **Then** it awaits review rather than Changes Requested, though GitHub's own
+  decision still reads changes requested until those reviewers re-review
+- **Note** only a verdict resting on those reviews gives way; one that the author
+  owes something else (e.g. an answer to a question asked since) stands
 
 ### 4.10 A submitter's failing CI is flagged deterministically
 - **Given** an open PR the operator authored whose head commit has one or more
@@ -643,6 +797,15 @@ reference them by name.
 - **When** classified
 - **Then** it is never placed in the Stale bucket — those states own their own
   buckets (Merged; Closed with sub-reason)
+
+### 5.5 Only people's actions count as activity
+- **Given** an open PR whose only change since someone last acted on it comes
+  from automation (e.g. a CI check re-run, or the PR's own updated time moving)
+- **When** its last activity is determined
+- **Then** that change does not count, so the PR ages toward stale as if it had
+  not happened
+- **Note** a push counts, a merge from the base branch included: it is the
+  author keeping the PR alive
 
 ---
 

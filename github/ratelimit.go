@@ -46,6 +46,7 @@ type throttleTransport struct {
 	next   http.RoundTripper
 	policy RateLimitPolicy
 	log    *slog.Logger
+	stats  *requestStats
 
 	sleep func(ctx context.Context, d time.Duration) error
 	now   func() time.Time
@@ -58,7 +59,7 @@ func newThrottleTransport(next http.RoundTripper, p RateLimitPolicy, log *slog.L
 	if log == nil {
 		log = slog.Default()
 	}
-	return &throttleTransport{next: next, policy: p, log: log, sleep: sleepCtx, now: time.Now}
+	return &throttleTransport{next: next, policy: p, log: log, stats: newRequestStats(), sleep: sleepCtx, now: time.Now}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -96,10 +97,12 @@ func (t *throttleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		if err := t.space(ctx); err != nil {
 			return nil, err
 		}
+		t.stats.recordSent(kindOf(req))
 		resp, err := t.next.RoundTrip(req)
 		if err != nil {
 			return nil, err
 		}
+		t.stats.recordQuota(resp)
 		wait, throttled := t.throttleWait(resp)
 		if !throttled {
 			return resp, nil
@@ -120,6 +123,7 @@ func (t *throttleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		_ = resp.Body.Close()
 		t.log.Warn("github throttled, waiting before retry",
 			"status", resp.StatusCode, "wait", wait.String(), "attempt", attempt+1, "of", t.policy.Retries)
+		t.stats.recordThrottleWait()
 		if err := t.sleep(ctx, wait); err != nil {
 			return nil, fmt.Errorf("waiting out github throttle: %w", err)
 		}

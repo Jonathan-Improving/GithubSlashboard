@@ -297,3 +297,58 @@ func TestLoadDataDirRelocatesArtifactsButPathOverridesWin(t *testing.T) {
 		t.Errorf("output path = %q, want explicit override", c.OutputPath)
 	}
 }
+
+func TestLoadRevisitAndCapOverrides(t *testing.T) {
+	c, err := Load(fakeEnv(map[string]string{
+		EnvGitHubToken:        "tok",
+		EnvPRRevisitFactor:    "0",
+		EnvReviewerRevisitMax: "240h",
+		EnvIssueRevisitMin:    "1h",
+		EnvPRCrawlCap:         "60",
+		EnvCrawlReserveShare:  "0.25",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.PRRevisitFactor != 0 || c.ReviewerRevisitMax != 240*time.Hour || c.IssueRevisitMin != time.Hour ||
+		c.PRCrawlCap != 60 || c.CrawlReserveShare != 0.25 {
+		t.Errorf("overrides not applied: %+v", c)
+	}
+	if c.IssueRevisitFactor != DefaultRevisitFactor || c.SubmitterRevisitMax != DefaultSubmitterRevisitMax || c.IssueCrawlCap != 0 {
+		t.Errorf("defaults disturbed: %+v", c)
+	}
+}
+
+func TestLoadRejectsBadRevisitSettings(t *testing.T) {
+	for _, bad := range []map[string]string{
+		{EnvPRRevisitFactor: "-1"},
+		{EnvPRCrawlCap: "-1"},
+		{EnvCrawlReserveShare: "1.5"},
+		{EnvIssueRevisitMin: "2h", EnvIssueRevisitMax: "1h"},
+		{EnvGraphQLBatchSize: "-1"},
+		{EnvGraphQLBatchSize: "51"},
+		{EnvGraphQLSearch: "maybe"},
+	} {
+		bad[EnvGitHubToken] = "tok"
+		if _, err := Load(fakeEnv(bad)); err == nil {
+			t.Errorf("%v should be rejected", bad)
+		}
+	}
+}
+
+func TestLoadGraphQLSettings(t *testing.T) {
+	c, err := Load(fakeEnv(map[string]string{EnvGitHubToken: "tok"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.GraphQLSearch || c.GraphQLBatchSize != DefaultGraphQLBatchSize {
+		t.Errorf("defaults: search=%v batch=%d", c.GraphQLSearch, c.GraphQLBatchSize)
+	}
+	c, err = Load(fakeEnv(map[string]string{EnvGitHubToken: "tok", EnvGraphQLSearch: "false", EnvGraphQLBatchSize: "0"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GraphQLSearch || c.GraphQLBatchSize != 0 {
+		t.Errorf("overrides: search=%v batch=%d", c.GraphQLSearch, c.GraphQLBatchSize)
+	}
+}

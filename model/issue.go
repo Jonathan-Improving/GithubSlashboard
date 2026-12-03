@@ -62,6 +62,13 @@ type Issue struct {
 	// mistaken for a cache.
 	InputFingerprint string `yaml:"input_fingerprint,omitempty" json:"input_fingerprint,omitempty"`
 
+	// LastQueried, SearchUpdated and Carried mirror model.PR's fields of the
+	// same names: when the issue was last crawled, its search updated_at this
+	// run, and whether this run passed it through uncrawled.
+	LastQueried   time.Time `yaml:"last_queried,omitempty" json:"last_queried,omitempty"`
+	SearchUpdated time.Time `yaml:"-" json:"-"`
+	Carried       bool      `yaml:"-" json:"-"`
+
 	// Provider records which provider slot produced this issue's current
 	// judgment (TDD 6.16). Mirrors model.PR's field — deliberately never
 	// omitted, so every record states plainly whether its judgment came from

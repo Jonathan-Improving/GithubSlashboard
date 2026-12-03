@@ -111,7 +111,16 @@ below at any location you prefer.
 | Fallback provider model | `GSB_FALLBACK_PROVIDER_MODEL` | — | _(provider's own default)_ |
 | Fallback provider timeout | `GSB_FALLBACK_PROVIDER_TIMEOUT` | — | `270s` |
 | Infer notes for settled items | `GSB_CLASSIFY_FLOOR_NOTES` | — | `true` (merged/closed PRs and closed issues get notes) |
-| Re-crawl settled items already in the store | `GSB_INCLUDE_TERMINAL` | `-include-terminal` | `false` (skip them, reuse cached record) |
+| Re-crawl settled items already in the store | `GSB_INCLUDE_TERMINAL` | `-include-terminal` | `false` (skip them, reuse cached record; `true` also ignores the revisit schedule and crawl caps) |
+| PR revisit back-off (interval = factor × idle age; `0` = crawl every run) | `GSB_PR_REVISIT_FACTOR` | — | `0.0833` (1/12: a day idle earns a 2-hour interval) |
+| PR minimum revisit interval | `GSB_PR_REVISIT_MIN` | — | `0s` |
+| Authored PR maximum revisit interval | `GSB_SUBMITTER_REVISIT_MAX` | — | `12h` |
+| Reviewed PR maximum revisit interval | `GSB_REVIEWER_REVISIT_MAX` | — | `168h` (7 days) |
+| Issue revisit back-off / min / max | `GSB_ISSUE_REVISIT_FACTOR` / `GSB_ISSUE_REVISIT_MIN` / `GSB_ISSUE_REVISIT_MAX` | — | `0.0833` / `0s` / `168h` |
+| Most PRs / issues crawled per run | `GSB_PR_CRAWL_CAP` / `GSB_ISSUE_CRAWL_CAP` | — | `0` (no cap) |
+| Search through GraphQL instead of REST | `GSB_GRAPHQL_SEARCH` | — | `true` |
+| Items read per batched GraphQL query (0 = one REST read per item, max 50) | `GSB_GRAPHQL_BATCH_SIZE` | — | `10` |
+| Share of a crawl cap kept for the most overdue items | `GSB_CRAWL_RESERVE_SHARE` | — | `0.2` |
 | PR stale age threshold | `GSB_STALE_AGE_THRESHOLD` | — | `960h` (40 days) |
 | Issue stale age threshold | `GSB_ISSUE_STALE_AGE_THRESHOLD` | — | `2880h` (120 days) |
 | Notification hook command | `GSB_NOTIFY_HOOK` | — | _(unset — inert)_ |
