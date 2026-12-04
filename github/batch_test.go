@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -205,11 +206,14 @@ func TestBatchedReadMatchesREST(t *testing.T) {
 	}
 }
 
-// TDD 1.25: an item the batch cannot read whole is read through REST.
+// TDD 1.25, 1.29: an item the batch cannot read whole is read through REST,
+// and the log says which item and why.
 func TestBatchedReadFallsBackPerItem(t *testing.T) {
 	s := &readStub{commentsNext: true}
 	p := searchedPR7()
-	if err := newReadStubClient(t, s, 10).readPRs(ctx(), []*model.PR{p}, quietLog); err != nil {
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	if err := newReadStubClient(t, s, 10).readPRs(ctx(), []*model.PR{p}, log); err != nil {
 		t.Fatal(err)
 	}
 	if s.restGets["/repos/o/n/pulls/7"] != 1 {
@@ -221,11 +225,21 @@ func TestBatchedReadFallsBackPerItem(t *testing.T) {
 
 	s = &readStub{nullIssue: true}
 	iss := searchedIssue9()
-	if err := newReadStubClient(t, s, 10).readIssues(ctx(), []*model.Issue{iss}, quietLog); err != nil {
+	if err := newReadStubClient(t, s, 10).readIssues(ctx(), []*model.Issue{iss}, log); err != nil {
 		t.Fatal(err)
 	}
 	if s.batches != 1 || s.restGets["/repos/o/n/issues/9"] != 1 || !iss.GitHubClosed {
 		t.Errorf("null alias not re-read through REST: batches=%d gets=%v", s.batches, s.restGets)
+	}
+	// Each fallback is logged with the item and why, so its cause is visible
+	// from the run log alone.
+	for _, want := range []string{
+		"kind=pr item=" + p.Key() + " reason=comments_paged",
+		"kind=issue item=" + iss.Key() + " reason=item_error",
+	} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("fallback log lacks %q:\n%s", want, logged.String())
+		}
 	}
 }
 
@@ -357,14 +371,14 @@ func TestIssueBatchAsksOnlyForIssueEvents(t *testing.T) {
 func TestBatchErrorNamingNoItemFailsTheBatch(t *testing.T) {
 	env := graphQLEnvelope{Data: []byte(`null`), Errors: []graphQLError{
 		{Message: "Fragment on X can't be spread", Path: []any{"fragment issue", "timelineItems"}}}}
-	if _, err := batchAliases(env, 3); err == nil {
+	if _, _, err := batchAliases(env, 3); err == nil {
 		t.Error("a query-level error was taken as an item error")
 	}
 	env = graphQLEnvelope{Data: []byte(`{"i0":{},"i1":null}`), Errors: []graphQLError{
-		{Message: "not found", Path: []any{"i1", "issue"}}}}
-	got, err := batchAliases(env, 2)
-	if err != nil || len(got) != 1 {
-		t.Errorf("item error: got %v, %v", got, err)
+		{Message: "not found", Type: "NOT_FOUND", Path: []any{"i1", "issue"}}}}
+	got, failed, err := batchAliases(env, 2)
+	if err != nil || len(got) != 1 || failed["i1"] != fallbackItemNotFound {
+		t.Errorf("item error: got %v, failed %v, %v", got, failed, err)
 	}
 }
 
@@ -385,8 +399,8 @@ func TestBatchReadsReRequestedReviewers(t *testing.T) {
 		struct {
 			RequestedReviewer *graphQLActor `json:"requestedReviewer"`
 		}{&graphQLActor{Typename: "Team"}})
-	parts, ok := wrap.PullRequest.parts()
-	if !ok {
+	parts, why := wrap.PullRequest.parts()
+	if why != readWhole {
 		t.Fatal("fixture not read whole")
 	}
 	if want := []string{"carol", "copilot[bot]"}; !reflect.DeepEqual(parts.facts.RequestedReviewers, want) {

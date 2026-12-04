@@ -268,7 +268,10 @@ plan retires; the per-item audit trail below; the approach 3 investigation.
   (new, active, changed fact, unverified, overdue, idle, culled), which path read
   it (batch, REST fallback, carried), and, when its verdict changes, the old and
   new bucket, action and priority with the verdict's source (model, cache,
-  floor, carried). Keys and enums only, never trail or companion text.
+  floor, carried). Keys and enums only, never trail or companion text. The
+  fallback slice is built: each item a batch cannot read whole is logged with
+  its key and a reason code (a paged connection, a missing or errored alias, or
+  a failed batch), since the first days showed fallbacks with no visible cause.
 
 {>> Captain: the crawl caps default to 0 (no cap), so a first run after
 deploying still crawls everything once, and after that the revisit schedule

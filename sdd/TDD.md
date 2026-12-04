@@ -8,7 +8,7 @@ change in front of you.
 
 | # | Functional area | Rubrics |
 |---|-----------------|---------|
-| 1 | GitHub data acquisition | 1.1 – 1.28 |
+| 1 | GitHub data acquisition | 1.1 – 1.29 |
 | 2 | YAML store (source of truth) | 2.1 – 2.6 |
 | 3 | Markdown rendering (pure sink) | 3.1 – 3.7 |
 | 4 | Status classification | 4.1 – 4.14, 4.7a, 4.9b, 4.13a |
@@ -271,6 +271,11 @@ reference them by name.
 - **When** the dashboard is rendered
 - **Then** it sits in the same section, with the same markers, as on the run that
   last crawled it
+
+### 1.29 Every read the old way says why
+- **Given** a due item a batch could not read whole
+- **When** it is read the old way
+- **Then** the run log names the item and the reason, without any of its content
 
 ---
 

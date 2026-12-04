@@ -24,6 +24,73 @@ const checkSuitePage = 20
 
 const actorFields = `{ __typename login }`
 
+// fallbackReason says why one item was read through REST instead of from its
+// batch (TDD 1.25). It is logged per item, so a fallback's cause is visible
+// without re-running; the empty value means the batch read the item whole.
+type fallbackReason string
+
+const (
+	readWhole                  fallbackReason = ""
+	fallbackBatchFailed        fallbackReason = "batch_failed"
+	fallbackAliasMissing       fallbackReason = "alias_missing"
+	fallbackUndecodable        fallbackReason = "undecodable"
+	fallbackNullNode           fallbackReason = "null_node"
+	fallbackItemNotFound       fallbackReason = "item_not_found"
+	fallbackItemForbidden      fallbackReason = "item_forbidden"
+	fallbackItemError          fallbackReason = "item_error"
+	fallbackCommentsPaged      fallbackReason = "comments_paged"
+	fallbackReviewsPaged       fallbackReason = "reviews_paged"
+	fallbackTimelinePaged      fallbackReason = "timeline_paged"
+	fallbackThreadsPaged       fallbackReason = "review_threads_paged"
+	fallbackReviewRequestsPage fallbackReason = "review_requests_paged"
+	fallbackHeadNotLastCommit  fallbackReason = "head_not_last_commit"
+	fallbackCheckSuitesPaged   fallbackReason = "check_suites_paged"
+	fallbackCheckRunsPaged     fallbackReason = "check_runs_paged"
+	fallbackNoCommits          fallbackReason = "no_commits"
+)
+
+// pagedConn pairs whether a connection has a further page with the reason
+// that page forces.
+type pagedConn struct {
+	next   bool
+	reason fallbackReason
+}
+
+// GitHub's GraphQL error types that name why one item could not be read.
+const (
+	graphQLErrorNotFound  = "NOT_FOUND"
+	graphQLErrorForbidden = "FORBIDDEN"
+)
+
+// firstPaged returns the reason for the first connection in order that has a
+// further page, or readWhole when none does.
+func firstPaged(conns ...pagedConn) fallbackReason {
+	for _, c := range conns {
+		if c.next {
+			return c.reason
+		}
+	}
+	return readWhole
+}
+
+// itemReason is why the item at index i of a batch fell back: the whole
+// batch failed, or the batch said why it could not read that item.
+func itemReason(why map[int]fallbackReason, i int, batchErr error) fallbackReason {
+	if batchErr != nil {
+		return fallbackBatchFailed
+	}
+	if r, ok := why[i]; ok {
+		return r
+	}
+	return fallbackAliasMissing
+}
+
+// logFallback records one item read through REST and why. Keys and enums
+// only, never trail content.
+func logFallback(log *slog.Logger, kind, key string, why fallbackReason) {
+	log.Info("item read through REST instead of the batch", "kind", kind, "item", key, "reason", string(why))
+}
+
 // prTimelineTypes and issueTimelineTypes are the timeline events the trail
 // keeps (timelineEvent), so a batch reads nothing it would discard.
 var (
@@ -118,13 +185,14 @@ func batchQuery(field, fragmentName, fragment string, repos []string, numbers []
 
 // batchAliases decodes a batch envelope into each alias's raw value, leaving
 // out every item alias a GraphQL error names, so that item is read through
-// REST. An error that names no item (a query that failed validation, or one
-// with no path) may affect every item, so it fails the whole batch, loudly.
-func batchAliases(env graphQLEnvelope, items int) (map[string]json.RawMessage, error) {
-	data := map[string]json.RawMessage{}
+// REST; failed maps each such alias to why. An error that names no item (a
+// query that failed validation, or one with no path) may affect every item, so
+// it fails the whole batch, loudly.
+func batchAliases(env graphQLEnvelope, items int) (data map[string]json.RawMessage, failed map[string]fallbackReason, err error) {
+	data, failed = map[string]json.RawMessage{}, map[string]fallbackReason{}
 	if len(env.Data) > 0 && string(env.Data) != "null" {
 		if err := json.Unmarshal(env.Data, &data); err != nil {
-			return nil, fmt.Errorf("decode batch data: %w", err)
+			return nil, nil, fmt.Errorf("decode batch data: %w", err)
 		}
 	}
 	for _, e := range env.Errors {
@@ -133,11 +201,24 @@ func batchAliases(env graphQLEnvelope, items int) (map[string]json.RawMessage, e
 			alias, _ = e.Path[0].(string)
 		}
 		if !isItemAlias(alias, items) {
-			return nil, fmt.Errorf("batch query: %s", e.Message)
+			return nil, nil, fmt.Errorf("batch query: %s", e.Message)
 		}
 		delete(data, alias)
+		failed[alias] = itemErrorReason(e.Type)
 	}
-	return data, nil
+	return data, failed, nil
+}
+
+// itemErrorReason names an item-level GraphQL error by GitHub's error type,
+// the one part of the error that is a fixed vocabulary.
+func itemErrorReason(errType string) fallbackReason {
+	switch errType {
+	case graphQLErrorNotFound:
+		return fallbackItemNotFound
+	case graphQLErrorForbidden:
+		return fallbackItemForbidden
+	}
+	return fallbackItemError
 }
 
 // isItemAlias reports whether alias names one of a batch's items (i0 to
@@ -275,14 +356,18 @@ type prNode struct {
 	} `json:"commits"`
 }
 
-// parts renders the node as the REST path's parts. ok is false when the node
-// does not hold the whole of anything the trail reads, so the item must be
-// read through REST (TDD 1.25).
-func (n prNode) parts() (prParts, bool) {
-	if n.Comments.PageInfo.HasNextPage || n.Reviews.PageInfo.HasNextPage ||
-		n.TimelineItems.PageInfo.HasNextPage || n.ReviewThreads.PageInfo.HasNextPage ||
-		n.ReviewRequests.PageInfo.HasNextPage {
-		return prParts{}, false
+// parts renders the node as the REST path's parts. The reason is not
+// readWhole when the node does not hold the whole of anything the trail
+// reads, so the item must be read through REST (TDD 1.25).
+func (n prNode) parts() (prParts, fallbackReason) {
+	if why := firstPaged(
+		pagedConn{n.Comments.PageInfo.HasNextPage, fallbackCommentsPaged},
+		pagedConn{n.Reviews.PageInfo.HasNextPage, fallbackReviewsPaged},
+		pagedConn{n.TimelineItems.PageInfo.HasNextPage, fallbackTimelinePaged},
+		pagedConn{n.ReviewThreads.PageInfo.HasNextPage, fallbackThreadsPaged},
+		pagedConn{n.ReviewRequests.PageInfo.HasNextPage, fallbackReviewRequestsPage},
+	); why != readWhole {
+		return prParts{}, why
 	}
 	f := pullFacts{
 		Title:            n.Title,
@@ -334,13 +419,16 @@ func (n prNode) parts() (prParts, bool) {
 	// more check suites or runs than one page, goes to REST.
 	if len(n.Commits.Nodes) > 0 {
 		commit := n.Commits.Nodes[0].Commit
-		if commit.Oid != n.HeadRefOid || commit.CheckSuites.PageInfo.HasNextPage {
-			return prParts{}, false
+		if commit.Oid != n.HeadRefOid {
+			return prParts{}, fallbackHeadNotLastCommit
+		}
+		if commit.CheckSuites.PageInfo.HasNextPage {
+			return prParts{}, fallbackCheckSuitesPaged
 		}
 		parts.headCommitted = commit.CommittedDate
 		for _, s := range commit.CheckSuites.Nodes {
 			if s.CheckRuns.PageInfo.HasNextPage {
-				return prParts{}, false
+				return prParts{}, fallbackCheckRunsPaged
 			}
 			for _, r := range s.CheckRuns.Nodes {
 				run := &gh.CheckRun{
@@ -355,9 +443,9 @@ func (n prNode) parts() (prParts, bool) {
 			}
 		}
 	} else if n.HeadRefOid != "" {
-		return prParts{}, false
+		return prParts{}, fallbackNoCommits
 	}
-	return parts, true
+	return parts, readWhole
 }
 
 // readPRs fills in each PR's trail. With batching on, PRs are read in aliased
@@ -376,7 +464,7 @@ func (c *Client) readPRs(ctx context.Context, prs []*model.PR, log *slog.Logger)
 	fellBack := 0
 	for start := 0; start < len(prs); start += size {
 		batch := prs[start:min(start+size, len(prs))]
-		got, err := c.batchReadPRs(ctx, batch)
+		got, why, err := c.batchReadPRs(ctx, batch)
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -390,6 +478,7 @@ func (c *Client) readPRs(ctx context.Context, prs []*model.PR, log *slog.Logger)
 				continue
 			}
 			fellBack++
+			logFallback(log, "pr", p.Key(), itemReason(why, i, err))
 			if err := c.attachEventTrail(ctx, p); err != nil {
 				return fmt.Errorf("assemble event trail for %s: %w", p.Key(), err)
 			}
@@ -402,41 +491,53 @@ func (c *Client) readPRs(ctx context.Context, prs []*model.PR, log *slog.Logger)
 }
 
 // batchReadPRs reads one batch, returning the parts of each PR (by index in
-// batch) that came back whole.
-func (c *Client) batchReadPRs(ctx context.Context, batch []*model.PR) (map[int]prParts, error) {
+// batch) that came back whole, and why each other PR did not.
+func (c *Client) batchReadPRs(ctx context.Context, batch []*model.PR) (map[int]prParts, map[int]fallbackReason, error) {
 	repos, numbers := make([]string, len(batch)), make([]int, len(batch))
 	for i, p := range batch {
 		repos[i], numbers[i] = p.Repo, p.Number
 	}
 	q, vars, err := batchQuery("pullRequest", "pr", prFragment, repos, numbers)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env, err := c.postGraphQL(withRequestKind(ctx, requestKindGraphQLRead), q, vars)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	aliases, err := batchAliases(env, len(batch))
+	aliases, failed, err := batchAliases(env, len(batch))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[int]prParts{}
+	out, why := map[int]prParts{}, map[int]fallbackReason{}
 	for i := range batch {
-		raw, ok := aliases[fmt.Sprintf("i%d", i)]
+		alias := fmt.Sprintf("i%d", i)
+		raw, ok := aliases[alias]
 		if !ok {
+			why[i] = fallbackAliasMissing
+			if r, errored := failed[alias]; errored {
+				why[i] = r
+			}
 			continue
 		}
 		var repo struct {
 			PullRequest *prNode `json:"pullRequest"`
 		}
-		if err := json.Unmarshal(raw, &repo); err != nil || repo.PullRequest == nil {
+		if err := json.Unmarshal(raw, &repo); err != nil {
+			why[i] = fallbackUndecodable
 			continue
 		}
-		if parts, ok := repo.PullRequest.parts(); ok {
+		if repo.PullRequest == nil {
+			why[i] = fallbackNullNode
+			continue
+		}
+		if parts, reason := repo.PullRequest.parts(); reason == readWhole {
 			out[i] = parts
+		} else {
+			why[i] = reason
 		}
 	}
-	return out, nil
+	return out, why, nil
 }
 
 // --- issues ---
@@ -450,9 +551,12 @@ type issueNode struct {
 	TimelineItems timelineConn  `json:"timelineItems"`
 }
 
-func (n issueNode) parts() (issueParts, bool) {
-	if n.Comments.PageInfo.HasNextPage || n.TimelineItems.PageInfo.HasNextPage {
-		return issueParts{}, false
+func (n issueNode) parts() (issueParts, fallbackReason) {
+	if why := firstPaged(
+		pagedConn{n.Comments.PageInfo.HasNextPage, fallbackCommentsPaged},
+		pagedConn{n.TimelineItems.PageInfo.HasNextPage, fallbackTimelinePaged},
+	); why != readWhole {
+		return issueParts{}, why
 	}
 	return issueParts{
 		author:       n.Author.restLogin(),
@@ -462,7 +566,7 @@ func (n issueNode) parts() (issueParts, bool) {
 		commentCount: n.Comments.TotalCount,
 		comments:     n.Comments.asREST(),
 		timeline:     n.TimelineItems.asREST(),
-	}, true
+	}, readWhole
 }
 
 // readIssues fills in each issue's trail, batched like readPRs.
@@ -479,7 +583,7 @@ func (c *Client) readIssues(ctx context.Context, issues []*model.Issue, log *slo
 	fellBack := 0
 	for start := 0; start < len(issues); start += size {
 		batch := issues[start:min(start+size, len(issues))]
-		got, err := c.batchReadIssues(ctx, batch)
+		got, why, err := c.batchReadIssues(ctx, batch)
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -492,6 +596,7 @@ func (c *Client) readIssues(ctx context.Context, issues []*model.Issue, log *slo
 				continue
 			}
 			fellBack++
+			logFallback(log, "issue", iss.Key(), itemReason(why, i, err))
 			if err := c.attachIssueTrail(ctx, iss); err != nil {
 				return fmt.Errorf("assemble event trail for %s: %w", iss.Key(), err)
 			}
@@ -503,38 +608,50 @@ func (c *Client) readIssues(ctx context.Context, issues []*model.Issue, log *slo
 	return nil
 }
 
-func (c *Client) batchReadIssues(ctx context.Context, batch []*model.Issue) (map[int]issueParts, error) {
+func (c *Client) batchReadIssues(ctx context.Context, batch []*model.Issue) (map[int]issueParts, map[int]fallbackReason, error) {
 	repos, numbers := make([]string, len(batch)), make([]int, len(batch))
 	for i, iss := range batch {
 		repos[i], numbers[i] = iss.Repo, iss.Number
 	}
 	q, vars, err := batchQuery("issue", "issue", issueFragment, repos, numbers)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env, err := c.postGraphQL(withRequestKind(ctx, requestKindGraphQLRead), q, vars)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	aliases, err := batchAliases(env, len(batch))
+	aliases, failed, err := batchAliases(env, len(batch))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[int]issueParts{}
+	out, why := map[int]issueParts{}, map[int]fallbackReason{}
 	for i := range batch {
-		raw, ok := aliases[fmt.Sprintf("i%d", i)]
+		alias := fmt.Sprintf("i%d", i)
+		raw, ok := aliases[alias]
 		if !ok {
+			why[i] = fallbackAliasMissing
+			if r, errored := failed[alias]; errored {
+				why[i] = r
+			}
 			continue
 		}
 		var repo struct {
 			Issue *issueNode `json:"issue"`
 		}
-		if err := json.Unmarshal(raw, &repo); err != nil || repo.Issue == nil {
+		if err := json.Unmarshal(raw, &repo); err != nil {
+			why[i] = fallbackUndecodable
 			continue
 		}
-		if parts, ok := repo.Issue.parts(); ok {
+		if repo.Issue == nil {
+			why[i] = fallbackNullNode
+			continue
+		}
+		if parts, reason := repo.Issue.parts(); reason == readWhole {
 			out[i] = parts
+		} else {
+			why[i] = reason
 		}
 	}
-	return out, nil
+	return out, why, nil
 }
