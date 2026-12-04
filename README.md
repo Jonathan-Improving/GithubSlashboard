@@ -39,8 +39,14 @@ nothing there for a model to read.
   vocabularies, so the YAML can feed other tooling; merged and closed states, an
   issue's close reason, and a failing build on your own PR are hard facts a model
   can't override or forget to mention.
-- **Pluggable model provider**: uses a cheap local model via CLI (Kiro CLI for the
-  MVP); `claude` (headless Claude Code) and `ollama` are built in as one-shot providers.
+- **Pluggable model provider**: judges items through a low-cost model CLI.  Kiro
+  CLI is the default (one long-lived session); `claude` (headless Claude Code) and
+  `ollama` are built in as one-shot providers, and a second provider can stand by
+  as a fallback.
+- **Light on GitHub's rate limits**: each run re-reads only the items with new
+  activity, plus quiet ones whose revisit interval (which grows with idle age) has
+  come due, and reads them in batched GraphQL queries.  A quiet run costs about
+  eight requests, and a throttled run waits and retries rather than failing.
 - **Priority flagging**: highlights items where the history signals urgency.
 - **Honest about failure**: if a run aborts before it can refresh the dashboard,
   the document is topped with a staleness banner saying so — a failed run can
@@ -53,7 +59,7 @@ nothing there for a model to read.
 | OS | macOS (MVP, via launchd). Linux (cron) is a supported target. |
 | Runtime | A single self-contained Go binary — no interpreter or virtualenv. |
 | GitHub | A token with read access to the relevant repositories. |
-| Provider | A configured LLM provider CLI (Kiro CLI for the MVP). |
+| Provider | A model CLI on `PATH`: Kiro CLI (default), Claude Code (`claude`), or Ollama. |
 
 Windows is not a target. The tool writes only to its local YAML store and the
 Markdown output — never to GitHub.
@@ -63,7 +69,7 @@ Markdown output — never to GitHub.
 ```bash
 git clone <repo-url> GithubSlashboard
 cd GithubSlashboard
-go build ./...
+CGO_ENABLED=0 go build -o githubslashboard .
 export GITHUB_TOKEN=...        # read-only token
 ./githubslashboard             # fetch, classify, render
 ```
@@ -82,6 +88,10 @@ depends on how you run it:
 | Interactively | Your terminal. |
 | Linux cron | Wherever your crontab line redirects it. The [example crontab](examples/scheduling/crontab.example) appends to `~/.local/state/githubslashboard.log`; without a redirect, cron mails it. |
 | macOS launchd | The plist's `StandardErrorPath`. The [example plist](examples/scheduling/com.example.githubslashboard.plist) uses `~/Library/Logs/githubslashboard.err.log`. |
+
+Every run ends with a line counting the GitHub requests it sent, by kind, with
+the remaining quota.  An item that a batched read could not return whole, and had
+to be read one request at a time instead, gets a line naming it and the reason.
 
 A run that fails also writes a "generation aborted" banner at the top of the
 status document, with the reason.
