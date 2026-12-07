@@ -11,13 +11,13 @@ Read the output in your favourite Markdown editor, I recommend [Scribobulate](ht
 ## What it does
 
 GithubSlashboard fetches the pull requests you author and the ones you're asked to
-review, plus the issues you open and take part in, records them in a local YAML
-file, and renders that file into a clean Markdown status document — a summary table
-plus role-split, status-bucketed detail sections. Because GitHub's own flags often
-lag reality (a reviewer requests changes, then says "hold off" and never clears the
-flag), it hands each item's chronological event trail to a language model to judge
-the true status, add a short note, and flag anything urgent. It runs unattended on
-a schedule and never writes to GitHub.
+review, plus the issues assigned to you, opened by you, or joined by you, records
+them in a local YAML file, and renders that file into a clean Markdown status
+document — a summary table plus role-split, status-bucketed detail sections. Because
+GitHub's own flags often lag reality (a reviewer requests changes, then says "hold
+off" and never clears the flag), it hands each item's chronological event trail to a
+language model to judge the true status, add a short note, and flag anything urgent.
+It runs unattended on a schedule and never writes to GitHub.
 
 Issues are treated as the simpler entity they are: no merge, a close reason taken
 straight from GitHub's own state reason rather than inferred, a longer staleness
@@ -29,8 +29,8 @@ nothing there for a model to read.
 - **True status, not stale flags**: reads each item's comment and review history to
   determine what's actually going on, overriding flags nobody remembered to clear.
 - **Pull requests and issues in one document**: PRs split by role and status, then
-  issues split by whether you opened them or joined in, with settled issues
-  archived under a Closed section.
+  issues split by whether they're assigned to you, you opened them, or you joined
+  in, with settled issues archived under a Closed section.
 - **YAML source of truth**: all state lives in one auditable YAML file; the Markdown
   is a pure render of it, regenerable and diffable.
 - **Read-only by design**: only ever reads GitHub — it can never comment, review,

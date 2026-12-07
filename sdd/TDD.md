@@ -15,7 +15,7 @@ change in front of you.
 | 5 | Stale determination | 5.1 – 5.5 |
 | 6 | Provider / LLM hand-off | 6.1 – 6.20 |
 | 7 | Execution & portability | 7.1 – 7.2 |
-| 8 | Issue tracking | 8.1 – 8.9 |
+| 8 | Issue tracking | 8.1 – 8.10 |
 | 9 | Notification hook | 9.1 – 9.16 |
 
 ## Configurable constants referenced below
@@ -1121,15 +1121,16 @@ Issues are a second tracked entity alongside pull requests, deliberately simpler
 there is no merge, the close reason is a hard GitHub fact rather than an inference,
 and an issue with no conversation is never sent to the model.
 
-### 8.1 Issues the operator authored or participates in are tracked
+### 8.1 Issues the operator is assigned, authored, or participates in are tracked
 - **Given** the operator has authored GitHub issues, commented on issues others
   opened, or been assigned issues
 - **When** the tool acquires the tracked set
 - **Then** all three kinds are recorded, deduplicated, each carrying its role —
-  *author* for issues the operator opened, *participant* for issues they only
-  commented on or were assigned
-- **And** being assigned counts as participation even when the operator has left no
-  comment, since an assignment is itself an ask
+  *assignee* for issues assigned to the operator,
+  *author* for issues they opened, *participant* for issues they only
+  commented on
+- **And** being assigned is tracked even when the operator has left no comment,
+  since an assignment is itself an ask
 
 ### 8.2 A closed issue's disposition is a hard fact, never inferred
 - **Given** an issue GitHub reports as closed
@@ -1165,10 +1166,11 @@ and an issue with no conversation is never sent to the model.
 - **Given** a store containing both PRs and issues
 - **When** the document is rendered
 - **Then** it ends with an Issues section, separated from the PR content by a
-  horizontal rule, holding four sections: issues the operator authored, issues
-  they participate in, stale issues, and closed issues
-- **And** the stale and closed sections are each split by role, so an archived
-  issue still shows whether the operator opened it or merely took part; the two
+  horizontal rule, holding five sections, in this order: issues assigned to the
+  operator, issues they authored, issues they participate in, stale issues, and
+  closed issues
+- **And** the stale and closed sections are each split by the same three roles,
+  so an archived issue still shows how the operator was involved; the three
   active sections are already per-role, so no table needs a Role column
 - **And** the active and stale tables carry an Action column showing the issue's
   disposition as an emoji and a one- or two-word label (awaiting us, awaiting
@@ -1215,6 +1217,15 @@ and an issue with no conversation is never sent to the model.
 - **Note** an issue that was never worth judging in the first place (8.3, no
   conversation) has no fingerprint to compare — it is classified from hard facts
   alone either way, so 8.8/8.9 do not apply to it
+
+### 8.10 An issue assigned to the operator is listed as assigned, whatever else ties them to it
+- **Given** an issue assigned to the operator, which they may also have opened or
+  commented on
+- **When** the tool acquires the tracked set and renders the document
+- **Then** the issue is listed under Assigned, in whichever of the active, stale
+  or closed sections its bucket places it, and under no other role
+- **And** once the assignment is removed, the next run lists it under whichever
+  role still applies (Authored or Participating)
 
 ---
 

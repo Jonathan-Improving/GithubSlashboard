@@ -38,7 +38,7 @@ type Request struct {
 	Number int    `json:"number"`
 	// Role is the operator's relationship to the item, carried as a plain string
 	// because the role vocabulary is entity-specific (submitter/reviewer for a
-	// PR, author/participant for an issue). The valid values are named in
+	// PR, assignee/author/participant for an issue). The valid values are named in
 	// Constraints.
 	Role string `json:"role"`
 	// Operator is the operator's own GitHub login. It lets the model identify

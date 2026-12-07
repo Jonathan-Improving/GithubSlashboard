@@ -1,0 +1,90 @@
+package render
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Jonathan-Improving/githubslashboard/model"
+)
+
+// assignedSampleIssues holds one issue per role in each of the three buckets,
+// so every role's active, stale and closed table has exactly one row.
+func assignedSampleIssues() []model.Issue {
+	created := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	closed := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
+	recent := issueNow.Add(-3 * 24 * time.Hour)
+	var out []model.Issue
+	n := 0
+	for _, role := range []model.IssueRole{model.IssueRoleAssignee, model.IssueRoleAuthor, model.IssueRoleParticipant} {
+		for _, bucket := range []model.IssueBucket{model.IssueBucketOpen, model.IssueBucketStale, model.IssueBucketClosed} {
+			n++
+			iss := model.Issue{
+				Repo: "a/x", Number: n, Title: string(role) + " " + string(bucket), URL: "u",
+				Role: role, Bucket: bucket, Created: created, LastActivity: recent,
+			}
+			if bucket == model.IssueBucketClosed {
+				iss.ClosedAt = &closed
+				iss.CloseReason = model.IssueCloseReasonCompleted
+			}
+			out = append(out, iss)
+		}
+	}
+	return out
+}
+
+// TestAssignedIssuesSectionComesFirst covers TDD 8.6 and 8.10: assigned issues
+// get an active section of their own, ahead of Authored and Participating, and
+// the Stale and Closed sections split by the same three roles in that order.
+func TestAssignedIssuesSectionComesFirst(t *testing.T) {
+	md := Render(nil, assignedSampleIssues(), nil, "x", issueNow)
+	issues := md[strings.Index(md, "# 🗒 Issues"):]
+
+	order := []string{
+		"## 📌 Assigned (1)", "## ✍ Authored (1)", "## 💬 Participating (1)",
+		"## ☠ Stale (3)", "### 📌 Assigned (1)", "### ✍ Authored (1)", "### 💬 Participating (1)",
+		"## ⛔ Closed (3)", "### 📌 Assigned (1)", "### ✍ Authored (1)", "### 💬 Participating (1)",
+	}
+	rest := issues
+	for _, want := range order {
+		i := strings.Index(rest, want)
+		if i < 0 {
+			t.Fatalf("heading %q missing or out of order (TDD 8.6, 8.10)\n%s", want, issues)
+		}
+		rest = rest[i+len(want):]
+	}
+}
+
+// TestAssignedIssueRowsLandUnderAssigned covers TDD 8.10: each assigned issue
+// is listed under Assigned in its bucket's section and nowhere else.
+func TestAssignedIssueRowsLandUnderAssigned(t *testing.T) {
+	md := Render(nil, assignedSampleIssues(), nil, "x", issueNow)
+	issues := md[strings.Index(md, "# 🗒 Issues"):]
+
+	for _, c := range []struct{ title, under string }{
+		{"assignee open", "## 📌 Assigned"},
+		{"assignee stale", "### 📌 Assigned"},
+		{"assignee closed", "### 📌 Assigned"},
+	} {
+		if strings.Count(issues, c.title) != 1 {
+			t.Errorf("%q should appear exactly once, got %d", c.title, strings.Count(issues, c.title))
+			continue
+		}
+		row := strings.Index(issues, c.title)
+		heading := strings.LastIndex(issues[:row], "\n#") + 1
+		if !strings.HasPrefix(issues[heading:], c.under) {
+			t.Errorf("%q is not listed under %q", c.title, c.under)
+		}
+	}
+}
+
+// TestSummaryCarriesAssigneeRow covers TDD 8.6: the summary has a row for
+// assigned issues, ahead of the author and participant rows.
+func TestSummaryCarriesAssigneeRow(t *testing.T) {
+	md := Render(nil, assignedSampleIssues(), nil, "x", issueNow)
+	a := strings.Index(md, "| Assignee (issue) | 1 | 1 | — | 1 | 3 |")
+	b := strings.Index(md, "| Author (issue) | 1 | 1 | — | 1 | 3 |")
+	if a < 0 || b < 0 || a > b {
+		t.Errorf("summary should list Assignee (issue) before Author (issue)\n%s", md)
+	}
+}

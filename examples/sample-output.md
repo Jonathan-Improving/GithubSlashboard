@@ -10,6 +10,7 @@ _Last Updated: 2026-05-14 09:30:00 UTC_
 |------|---------|----------|-----------|-----------|-------|
 | Submitter (PR) | 3 | 1 | 1 | 1 | 6 |
 | Reviewer (PR) | 3 | 0 | 1 | 1 | 5 |
+| Assignee (issue) | 1 | 0 | — | 0 | 1 |
 | Author (issue) | 2 | 1 | — | 1 | 4 |
 | Participant (issue) | 1 | 0 | — | 1 | 2 |
 
@@ -74,6 +75,12 @@ _Last Updated: 2026-05-14 09:30:00 UTC_
 
 # 🗒 Issues
 
+## 📌 Assigned (1)
+
+| Repo | Issue | Title | Created | Age | Updated | Status |
+|------|-------|-------|---------|-----|---------|--------|
+| acme/api-gateway | [#311](https://github.com/acme/api-gateway/issues/311) | Rate limiter drops requests after config reload | 2026-05-04 | 9d | 1d | ⏳ reproduction steps confirmed, fix is ours |
+
 ## ✍ Authored (2)
 
 | Repo | Issue | Title | Created | Age | Updated | Status |
@@ -89,6 +96,10 @@ _Last Updated: 2026-05-14 09:30:00 UTC_
 
 ## ☠ Stale (1)
 
+### 📌 Assigned (0)
+
+_None._
+
 ### ✍ Authored (1)
 
 | Repo | Issue | Title | Created | Age | Updated | Reason |
@@ -100,6 +111,10 @@ _Last Updated: 2026-05-14 09:30:00 UTC_
 _None._
 
 ## ⛔ Closed (2)
+
+### 📌 Assigned (0)
+
+_None._
 
 ### ✍ Authored (1)
 

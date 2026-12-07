@@ -48,7 +48,8 @@ func sampleIssues() []model.Issue {
 }
 
 // TestIssuesSectionStructure covers TDD 8.6: the document ends with an Issues
-// section holding three sections, with the closed one split by role.
+// section holding the per-role active sections, Stale and Closed, the last two
+// split by role.
 func TestIssuesSectionStructure(t *testing.T) {
 	md := Render(nil, sampleIssues(), nil, "x", issueNow)
 

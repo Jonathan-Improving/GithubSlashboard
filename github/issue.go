@@ -35,32 +35,33 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 	if err != nil {
 		return nil, fmt.Errorf("fetch authored issues: %w", err)
 	}
-	// Commented-on and assigned issues the operator did not open are
-	// participation. -author excludes self-authored so the author search stays
-	// the authoritative source for those.
+	// Commented-on issues the operator did not open are participation. -author
+	// excludes self-authored so the author search stays the authoritative
+	// source for those.
 	commented, err := c.searchIssues(ctx,
 		fmt.Sprintf("is:issue commenter:%s -author:%s", c.login, c.login), model.IssueRoleParticipant)
 	if err != nil {
 		return nil, fmt.Errorf("fetch commented issues: %w", err)
 	}
-	// Being assigned is itself an ask, so an assigned issue counts as
-	// participation even with no comment from the operator (TDD 8.1).
+	// Being assigned is an explicit ask of the operator, so an assigned issue
+	// carries the assignee role, self-authored ones included: assignment
+	// outranks authorship (TDD 8.1, 8.10).
 	assigned, err := c.searchIssues(ctx,
-		fmt.Sprintf("is:issue assignee:%s -author:%s", c.login, c.login), model.IssueRoleParticipant)
+		fmt.Sprintf("is:issue assignee:%s", c.login), model.IssueRoleAssignee)
 	if err != nil {
 		return nil, fmt.Errorf("fetch assigned issues: %w", err)
 	}
 
-	// Merge, deduplicating by key. The author role wins over participant if an
-	// issue somehow appears in both (the operator opened it).
+	// Merge, deduplicating by key. An issue more than one search lists takes
+	// the highest-ranked role: assignee over author over participant.
 	byKey := make(map[string]*model.Issue)
 	var order []string
 	add := func(issues []model.Issue) {
 		for i := range issues {
 			iss := issues[i]
 			if existing, ok := byKey[iss.Key()]; ok {
-				if existing.Role != model.IssueRoleAuthor && iss.Role == model.IssueRoleAuthor {
-					existing.Role = model.IssueRoleAuthor
+				if iss.Role.Outranks(existing.Role) {
+					existing.Role = iss.Role
 				}
 				continue
 			}
@@ -86,7 +87,11 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 				// verdict and a closed issue will not change. GitHubClosed is not
 				// persisted, so restore it from the cached bucket, or the carried
 				// record would be routed to the open path on classify.
+				// The role is re-derived from this run's searches, as for a carried
+				// terminal PR (ANTI-PATTERNS #11), so a role the store recorded
+				// before the role set changed is not carried forever.
 				carried := old
+				carried.Role = iss.Role
 				carried.GitHubClosed = true
 				out = append(out, carried)
 				continue

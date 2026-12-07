@@ -185,6 +185,6 @@ func IssueConstraintsFrom(minWords, maxWords int) Constraints {
 		Actions:           model.IssueActionValues(),
 		CloseReasons:      nil,
 		Priorities:        []string{"neutral", "elevated"},
-		Roles:             []string{string(model.IssueRoleAuthor), string(model.IssueRoleParticipant)},
+		Roles:             model.IssueRoleValues(),
 	}
 }

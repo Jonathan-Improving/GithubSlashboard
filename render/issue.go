@@ -14,6 +14,7 @@ import (
 // consistently.
 const (
 	secIssues        = "🗒"
+	secIssueAssigned = "📌"
 	secIssueAuthored = "✍"
 	secIssuePart     = "💬"
 	secIssueStale    = "☠"
@@ -35,12 +36,26 @@ var issueCloseReasonEmoji = map[model.IssueCloseReason]string{
 	model.IssueCloseReasonReopened:   "🔁",
 }
 
-// writeIssuesSection emits the Issues half of the document: three sections —
-// authored, participating, and closed — with the closed one split by role so an
-// archived issue still shows whether the operator opened it or merely took part
-// (TDD 8.6). A closed issue appears only under Closed; a stale issue appears in
-// its role's active section, flagged by bucket rather than given a section of its
-// own.
+// issueRoleSection is one per-role grouping of the Issues half: its glyph and
+// label, in the order the sections appear. Assigned comes first because an
+// assignment is an explicit ask of the operator (TDD 8.6, 8.10).
+type issueRoleSection struct {
+	role  model.IssueRole
+	glyph string
+	label string
+}
+
+var issueRoleSections = []issueRoleSection{
+	{model.IssueRoleAssignee, secIssueAssigned, "Assigned"},
+	{model.IssueRoleAuthor, secIssueAuthored, "Authored"},
+	{model.IssueRoleParticipant, secIssuePart, "Participating"},
+}
+
+// writeIssuesSection emits the Issues half of the document: one active section
+// per role (assigned, authored, participating), then Stale and Closed, each
+// split by the same roles so an archived issue still shows how the operator was
+// involved (TDD 8.6). Each bucket appears in exactly one place: a closed issue
+// only under Closed, a stale one only under Stale.
 func writeIssuesSection(b *strings.Builder, issues []model.Issue, now time.Time) {
 	b.WriteString(fmt.Sprintf("# %s Issues\n\n", secIssues))
 
@@ -49,40 +64,41 @@ func writeIssuesSection(b *strings.Builder, issues []model.Issue, now time.Time)
 		return
 	}
 
-	var authoredActive, partActive, staleAuthored, stalePart, closedAuthored, closedPart []model.Issue
+	active := map[model.IssueRole][]model.Issue{}
+	stale := map[model.IssueRole][]model.Issue{}
+	closed := map[model.IssueRole][]model.Issue{}
 	for _, i := range issues {
-		switch {
-		case i.Bucket == model.IssueBucketClosed && i.Role == model.IssueRoleAuthor:
-			closedAuthored = append(closedAuthored, i)
-		case i.Bucket == model.IssueBucketClosed:
-			closedPart = append(closedPart, i)
-		case i.Bucket == model.IssueBucketStale && i.Role == model.IssueRoleAuthor:
-			staleAuthored = append(staleAuthored, i)
-		case i.Bucket == model.IssueBucketStale:
-			stalePart = append(stalePart, i)
-		case i.Role == model.IssueRoleAuthor:
-			authoredActive = append(authoredActive, i)
+		switch i.Bucket {
+		case model.IssueBucketClosed:
+			closed[i.Role] = append(closed[i.Role], i)
+		case model.IssueBucketStale:
+			stale[i.Role] = append(stale[i.Role], i)
 		default:
-			partActive = append(partActive, i)
+			active[i.Role] = append(active[i.Role], i)
 		}
 	}
-	sortIssueRowsByLastActivity(authoredActive)
-	sortIssueRowsByLastActivity(partActive)
-	sortIssueRowsByLastActivity(staleAuthored)
-	sortIssueRowsByLastActivity(stalePart)
-	sortClosedIssueRows(closedAuthored)
-	sortClosedIssueRows(closedPart)
+	var staleN, closedN int
+	for _, sec := range issueRoleSections {
+		sortIssueRowsByLastActivity(active[sec.role])
+		sortIssueRowsByLastActivity(stale[sec.role])
+		sortClosedIssueRows(closed[sec.role])
+		staleN += len(stale[sec.role])
+		closedN += len(closed[sec.role])
+	}
 
-	writeActiveIssueTable(b, fmt.Sprintf("## %s Authored (%d)", secIssueAuthored, len(authoredActive)), authoredActive, now)
-	writeActiveIssueTable(b, fmt.Sprintf("## %s Participating (%d)", secIssuePart, len(partActive)), partActive, now)
+	for _, sec := range issueRoleSections {
+		writeActiveIssueTable(b, fmt.Sprintf("## %s %s (%d)", sec.glyph, sec.label, len(active[sec.role])), active[sec.role], now)
+	}
 
-	b.WriteString(fmt.Sprintf("## %s Stale (%d)\n\n", secIssueStale, len(staleAuthored)+len(stalePart)))
-	writeStaleIssueTable(b, fmt.Sprintf("### %s Authored (%d)", secIssueAuthored, len(staleAuthored)), staleAuthored, now)
-	writeStaleIssueTable(b, fmt.Sprintf("### %s Participating (%d)", secIssuePart, len(stalePart)), stalePart, now)
+	b.WriteString(fmt.Sprintf("## %s Stale (%d)\n\n", secIssueStale, staleN))
+	for _, sec := range issueRoleSections {
+		writeStaleIssueTable(b, fmt.Sprintf("### %s %s (%d)", sec.glyph, sec.label, len(stale[sec.role])), stale[sec.role], now)
+	}
 
-	b.WriteString(fmt.Sprintf("## %s Closed (%d)\n\n", secIssueClosed, len(closedAuthored)+len(closedPart)))
-	writeClosedIssueTable(b, fmt.Sprintf("### %s Authored (%d)", secIssueAuthored, len(closedAuthored)), closedAuthored)
-	writeClosedIssueTable(b, fmt.Sprintf("### %s Participating (%d)", secIssuePart, len(closedPart)), closedPart)
+	b.WriteString(fmt.Sprintf("## %s Closed (%d)\n\n", secIssueClosed, closedN))
+	for _, sec := range issueRoleSections {
+		writeClosedIssueTable(b, fmt.Sprintf("### %s %s (%d)", sec.glyph, sec.label, len(closed[sec.role])), closed[sec.role])
+	}
 }
 
 // writeActiveIssueTable emits one open-issue table.

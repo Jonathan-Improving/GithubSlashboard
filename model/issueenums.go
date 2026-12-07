@@ -49,15 +49,30 @@ const (
 	IssueCloseReasonReopened   IssueCloseReason = "reopened"
 )
 
-// IssueRole is the operator's relationship to an issue. Participation covers
-// commenting *or* being assigned — an assignment is itself an ask, so it counts
-// as engagement even with no comment from the operator (TDD 8.1).
+// IssueRole is the operator's relationship to an issue. An issue assigned to
+// the operator is an explicit ask of them, so assignment outranks authorship,
+// and authorship outranks mere participation (commenting): an issue the
+// operator both opened and is assigned carries the assignee role (TDD 8.1,
+// 8.10).
 type IssueRole string
 
 const (
+	IssueRoleAssignee    IssueRole = "assignee"
 	IssueRoleAuthor      IssueRole = "author"
 	IssueRoleParticipant IssueRole = "participant"
 )
+
+// issueRoleRank orders the roles by precedence for an issue more than one
+// search lists: the higher rank wins.
+var issueRoleRank = map[IssueRole]int{
+	IssueRoleParticipant: 1,
+	IssueRoleAuthor:      2,
+	IssueRoleAssignee:    3,
+}
+
+// Outranks reports whether r takes precedence over other when one issue is
+// listed under both roles.
+func (r IssueRole) Outranks(other IssueRole) bool { return issueRoleRank[r] > issueRoleRank[other] }
 
 // validIssueBuckets and its siblings are the single source of enum membership
 // for issues, used by both parsing and validation.
@@ -74,7 +89,7 @@ var (
 		IssueCloseReasonDuplicate: {}, IssueCloseReasonReopened: {},
 	}
 	validIssueRoles = map[IssueRole]struct{}{
-		IssueRoleAuthor: {}, IssueRoleParticipant: {},
+		IssueRoleAssignee: {}, IssueRoleAuthor: {}, IssueRoleParticipant: {},
 	}
 )
 
@@ -139,6 +154,13 @@ func (r IssueRole) Valid() bool { _, ok := validIssueRoles[r]; return ok }
 func IssueBucketValues() []string {
 	return []string{
 		string(IssueBucketOpen), string(IssueBucketStale), string(IssueBucketClosed),
+	}
+}
+
+// IssueRoleValues returns the issue role vocabulary.
+func IssueRoleValues() []string {
+	return []string{
+		string(IssueRoleAssignee), string(IssueRoleAuthor), string(IssueRoleParticipant),
 	}
 }
 

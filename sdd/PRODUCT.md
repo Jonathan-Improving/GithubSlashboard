@@ -57,7 +57,7 @@ paper trail to determine its real status.
 ## How is it used?
 
 1. On a schedule, the tool fetches your authored and review-requested PRs and your
-   authored and participated-in issues from GitHub, and assembles each item's
+   assigned, authored and participated-in issues from GitHub, and assembles each item's
    chronological event trail.
 2. It classifies each item — deterministic facts (a PR merged or closed, an issue
    closed and why) are honored as ground truth; a live item's real disposition, its

@@ -196,6 +196,7 @@ func writeSummaryTable(b *strings.Builder, submitters, reviewers []model.PR, iss
 	b.WriteString("|------|---------|----------|-----------|-----------|-------|\n")
 	writeSummaryRow(b, "Submitter (PR)", submitters)
 	writeSummaryRow(b, "Reviewer (PR)", reviewers)
+	writeIssueSummaryRow(b, "Assignee (issue)", filterIssueRole(issues, model.IssueRoleAssignee))
 	writeIssueSummaryRow(b, "Author (issue)", filterIssueRole(issues, model.IssueRoleAuthor))
 	writeIssueSummaryRow(b, "Participant (issue)", filterIssueRole(issues, model.IssueRoleParticipant))
 	b.WriteString("\n")

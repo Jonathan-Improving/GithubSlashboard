@@ -179,8 +179,13 @@ requires a reason on a closed row.
 
 | Value | Meaning |
 |-------|---------|
-| `author` | The operator opened the issue. |
-| `participant` | The operator commented on it **or** was assigned it — an assignment is itself an ask, so it counts as engagement even with no comment (TDD 8.1). |
+| `assignee` | The operator is assigned the issue, whether or not they opened it or commented on it: an assignment is an explicit ask (TDD 8.1, 8.10). |
+| `author` | The operator opened the issue and is not assigned it. |
+| `participant` | The operator commented on the issue, did not open it, and is not assigned it. |
+
+An issue more than one search lists takes the highest-ranked role: `assignee`,
+then `author`, then `participant`. The role is re-derived from each run's
+searches, so a stored role is never carried over unchanged.
 
 `priority` is shared with the PR vocabulary unchanged.
 
@@ -256,7 +261,7 @@ them, and vice versa (TDD 2.5).
 | `number` | `int` | yes | Issue number within the repo. |
 | `title` | `string` | yes | Issue title. |
 | `url` | `string` | yes | Canonical issue URL. |
-| `role` | `role` (issue) | yes | Whether the operator authored or participates. |
+| `role` | `role` (issue) | yes | Whether the operator is assigned, authored, or participates. |
 | `created` | `date` | yes | Issue creation date (ISO-8601). |
 | `bucket` | `bucket` (issue) | yes | Classification. |
 | `action` | `action` (issue) | no | Present iff `bucket: open`. |
@@ -412,7 +417,7 @@ in the trail, so the latest authoritative event governs (TDD 4.4).
 | `entity` | `"pull_request" \| "issue"` | yes | What is being judged, so the prompt and the response vocabulary match the item's own rules. |
 | `repo` | `string` | yes | `owner/name`. |
 | `number` | `int` | yes | PR or issue number. |
-| `role` | `string` | yes | Operator's relationship to the item. Entity-specific: `submitter`/`reviewer` for a PR, `author`/`participant` for an issue. Valid values are named in `constraints.roles`. |
+| `role` | `string` | yes | Operator's relationship to the item. Entity-specific: `submitter`/`reviewer` for a PR, `assignee`/`author`/`participant` for an issue. Valid values are named in `constraints.roles`. |
 | `operator` | `string` | no | The operator's own GitHub login. Lets the model tell which event-trail authors are the operator versus other people, so it can judge whose court the ball is in — an unresolved thread or question the operator raised waits on the other party, not on the operator, and the operator having already reviewed means the next move is not theirs unless someone has since asked them for something. Omitted when unknown, in which case the model falls back to `role` and the trail alone. |
 | `github_state` | `string` | yes | Raw upstream state, so the model honors the immutable floors. `open`/`closed`/`merged` for a PR (draft is not a state here — it is an open-PR sub-attribute that flows through the trail as ready/draft transitions, TDD 4.4); `open`/`closed` for an issue, which has no merged state. |
 | `events` | `event[]` | yes | Chronological event trail. |
