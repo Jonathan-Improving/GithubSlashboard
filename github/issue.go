@@ -74,6 +74,22 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 	add(commented)
 	add(assigned)
 
+	// Planning status is read for every live issue, ahead of the crawl decision
+	// and apart from it: a status change does not reliably touch the issue's
+	// updated time, so an idle issue's change would otherwise wait for its next
+	// scheduled crawl. A changed status makes the issue due (below).
+	var live []*model.Issue
+	for _, k := range order {
+		if old, ok := prior[k]; ok && !includeTerminal && old.Bucket == model.IssueBucketClosed {
+			continue
+		}
+		live = append(live, byKey[k])
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	c.readPlanningStatus(ctx, live, prior, log)
+
 	runStart := c.clock()
 	out := make([]model.Issue, 0, len(order))
 	var pending []*model.Issue
@@ -119,6 +135,7 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 			}
 			carried := prior[k]
 			carried.Role = iss.Role
+			carried.PlanningStatus = iss.PlanningStatus
 			carried.GitHubClosed = false
 			carried.Carried = true
 			out = append(out, carried)
@@ -128,9 +145,6 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 		crawlAt = append(crawlAt, len(out))
 		toCrawl = append(toCrawl, iss)
 		out = append(out, model.Issue{}) // filled once read, keeping search order
-	}
-	if log == nil {
-		log = slog.Default()
 	}
 	if err := c.readIssues(ctx, toCrawl, log); err != nil {
 		return nil, err
@@ -144,7 +158,9 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 }
 
 // issueCrawlState gathers what the crawl decision reads for a stored live
-// issue the searches listed again. A role change forces a crawl.
+// issue the searches listed again. A role change or a planning status change
+// forces a crawl, the latter so the issue is re-judged with its new status
+// (TDD 8.14).
 func issueCrawlState(old, searched model.Issue) crawlState {
 	last := old.LastActivity
 	if last.IsZero() {
@@ -156,7 +172,7 @@ func issueCrawlState(old, searched model.Issue) crawlState {
 		lastActivity: last,
 		updated:      searched.SearchUpdated,
 		untrusted:    old.Unverified,
-		changed:      searched.Role != old.Role,
+		changed:      searched.Role != old.Role || searched.PlanningStatus != old.PlanningStatus,
 	}
 }
 

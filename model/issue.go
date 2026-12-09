@@ -23,6 +23,18 @@ type Issue struct {
 	// records the judged outcome, and the raw state is recomputed each run.
 	GitHubClosed bool `yaml:"-" json:"-"`
 
+	// PlanningStatus is the issue's own status as GitHub shows it in the issue
+	// sidebar (Backlog, Todo, In progress, In review), read for an open issue.
+	// Empty means the issue has none (it predates the feature). An issue whose
+	// status could not be read this run keeps the value stored by the last
+	// successful read, so unknown is never recorded as none.
+	PlanningStatus string `yaml:"planning_status,omitempty" json:"planning_status,omitempty"`
+
+	// PriorPlanningStatus is the stored PlanningStatus this run started from,
+	// carried so the notification hook can state what moved. Run-local; never
+	// persisted.
+	PriorPlanningStatus string `yaml:"-" json:"-"`
+
 	// CommentCount is the number of comments GitHub reports on the issue. It
 	// gates the provider call: an issue with no comments has no conversation for
 	// a model to read, so it is classified from hard facts alone (TDD 8.3).

@@ -205,10 +205,10 @@ func TestNoteLessIssueRowReadsAsFact(t *testing.T) {
 // fixed per-enum glyph rather than an inferred one (TDD 8.2).
 func TestIssueCloseReasonEmojiIsDeterministic(t *testing.T) {
 	md := Render(nil, sampleIssues(), nil, "x", issueNow)
-	if !strings.Contains(md, "🚪 CLOSED / ✅ completed") {
+	if !strings.Contains(md, "🚪 CLOSED / ✅ Done") {
 		t.Errorf("completed outcome missing its deterministic glyph (TDD 8.2)\n%s", md)
 	}
-	if !strings.Contains(md, "🚪 CLOSED / 🚫 not_planned") {
+	if !strings.Contains(md, "🚪 CLOSED / 🚫 Not planned") {
 		t.Errorf("not_planned outcome missing its deterministic glyph (TDD 8.2)\n%s", md)
 	}
 }
@@ -389,5 +389,46 @@ func TestIssueActionColumn(t *testing.T) {
 	md := Render(nil, sampleIssues(), nil, "x", issueNow)
 	if !strings.Contains(md, "| Repo | Issue | Title | Closed | Outcome | Notes |") || strings.Contains(md, "Closed | Action") {
 		t.Errorf("closed issue table must not gain an Action column\n%s", md)
+	}
+}
+
+// TDD 8.11: the issue's own planning status leads its Status cell, rendered
+// from the fact whatever the model produced; an issue with none is unchanged.
+func TestPlanningStatusLeadsTheStatusCellDeterministically(t *testing.T) {
+	plain := Render(nil, sampleIssues(), nil, "x", issueNow)
+	if !strings.Contains(plain, "| ⏳ waiting on upstream fix |") {
+		t.Errorf("an issue with no planning status must render its note bare:\n%s", plain)
+	}
+
+	issues := sampleIssues()
+	issues[0].PlanningStatus = "In review" // open, with a note
+	issues[1].PlanningStatus = "Backlog"   // stale
+	md := Render(nil, issues, nil, "x", issueNow)
+	if !strings.Contains(md, "| 👀 In review / ⏳ waiting on upstream fix |") {
+		t.Errorf("the status does not lead the model's note in the Status cell:\n%s", md)
+	}
+	if !strings.Contains(md, "| 📥 Backlog |") {
+		t.Errorf("the status is not shown on a row with no note:\n%s", md)
+	}
+	if strings.Contains(md, "| Planning |") {
+		t.Error("the planning status must not get a column of its own")
+	}
+
+	issues[0].Companion, issues[0].Emoji, issues[0].Unverified = "", "", true
+	md = Render(nil, issues, nil, "x", issueNow)
+	if !strings.Contains(md, "👀 In review / ") {
+		t.Errorf("an unverified row must still state its planning status:\n%s", md)
+	}
+}
+
+// The text is GitHub's, but a pipe or newline must still not break out of its
+// table cell.
+func TestPlanningStatusCellIsTableSafe(t *testing.T) {
+	got := withPlanningStatus(model.Issue{PlanningStatus: "A|B\nC"}, "note")
+	if !strings.HasPrefix(got, planningStatusFallbackEmoji+" ") {
+		t.Errorf("a status the tool does not know must still get an emoji: %q", got)
+	}
+	if strings.Contains(got, "\n") || strings.Contains(strings.ReplaceAll(got, `\|`, ""), "|") {
+		t.Errorf("cell = %q escapes its column", got)
 	}
 }

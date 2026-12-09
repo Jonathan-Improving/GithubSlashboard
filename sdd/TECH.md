@@ -79,7 +79,14 @@ its comments and timeline state transitions. Issues carry none of the PR review
 machinery, so nothing here fetches mergeability, check-runs, review threads, or a
 review decision for them; they are batched and fall back exactly as PRs are. GitHub's own `state_reason`
 is captured for a closed issue, and the comment count is captured because it
-decides whether the item is worth a model call at all. Closed issues are subject
+decides whether the item is worth a model call at all. Every live issue's
+**planning status** (its own Backlog, Todo, In progress or In review) is read each
+run in GraphQL batches of their own, apart from the issue read because the field
+is in public preview, and ahead of the crawl decision so a change makes the issue
+due (TDD 8.13, 8.14). A status that cannot be read keeps the stored value and
+never fails the run. It joins the unchanged-input fingerprint and the status
+signature, goes to the provider as evidence, and leads the Status cell, rendered
+from the fact. Closed issues are subject
 to the same terminal-skip.
 
 **Provider.** Classification hands the provider one item's event trail and

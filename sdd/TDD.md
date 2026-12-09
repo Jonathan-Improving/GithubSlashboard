@@ -15,7 +15,7 @@ change in front of you.
 | 5 | Stale determination | 5.1 – 5.5 |
 | 6 | Provider / LLM hand-off | 6.1 – 6.20 |
 | 7 | Execution & portability | 7.1 – 7.2 |
-| 8 | Issue tracking | 8.1 – 8.10 |
+| 8 | Issue tracking | 8.1 – 8.17 |
 | 9 | Notification hook | 9.1 – 9.16 |
 
 ## Configurable constants referenced below
@@ -376,7 +376,8 @@ reference them by name.
     Done outcome as 🎉 MERGED or 🚪 CLOSED — a
     closed outcome carrying its close sub-reason when known, formatted
     `🚪 CLOSED / <emoji> <sub-reason>` with a deterministic per-enum emoji (not
-    LLM-inferred), so a superseded reviewer PR is distinguishable from a plainly
+    LLM-inferred) and the sub-reason named in words (e.g. Superseded) rather
+    than its stored value, so a superseded reviewer PR is distinguishable from a plainly
     closed one
   - the 🚧 CI mark is the one marker that is **additive rather than exclusive**:
     it reports a fact orthogonal to the action, so it leads the cell *alongside*
@@ -1226,6 +1227,68 @@ and an issue with no conversation is never sent to the model.
   or closed sections its bucket places it, and under no other role
 - **And** once the assignment is removed, the next run lists it under whichever
   role still applies (Authored or Participating)
+
+### 8.11 An open issue's own status is read and shown beside the model's note
+- **Given** an open issue that has a status of its own on GitHub (Backlog, Todo,
+  In progress or In review)
+- **When** the tool acquires and renders the issue
+- **Then** the status is shown in the issue's Status cell, as a fixed emoji for
+  the status, its name, then the model's note, rendered from the fact itself
+- **And** it is shown whether or not the model produced a note, including on a
+  row left unverified
+- **And** an issue with no status renders exactly as before
+
+### 8.12 The status read is the issue's own, never a project board's
+- **Given** an issue that also sits on a project board whose Status differs from
+  the issue's own
+- **When** the tool acquires the issue
+- **Then** the issue's own status is the one read and shown, and no project
+  board is read at all
+
+### 8.13 A status the tool cannot read is unknown, never none
+- **Given** an issue whose status cannot be read this run (GitHub returned an
+  error for the read, as it could were the preview field withdrawn)
+- **When** the tool completes the run
+- **Then** the run succeeds and every other fact on the issue is acquired as usual
+- **And** a status recorded on an earlier run is carried forward, not erased
+- **And** an issue never read successfully shows no status
+- **And** a successful read of an issue that now has no status clears the
+  recorded one
+
+### 8.14 A change of status is a change that reaches the provider
+- **Given** an open issue whose conversation is unchanged since it was last
+  classified but whose status differs from the stored one, including one that is
+  otherwise idle and not yet due for a re-crawl
+- **When** the tool acquires and classifies it
+- **Then** it is re-crawled that run, and the provider is called as in 8.9 and
+  told the status as evidence to account for when judging the action and the
+  note, not as a verdict
+- **And** an issue whose status is also unchanged still skips the provider (8.8)
+- **And** an issue with no status is judged and cached exactly as before the
+  status existed
+
+### 8.15 The status never moves an issue between sections
+- **Given** an issue whose status contradicts its GitHub state
+- **When** the tool classifies and renders it
+- **Then** the issue's section follows GitHub's open or closed state (8.2), and
+  no rule derives its disposition from the status
+
+### 8.16 A change of status notifies the operator
+- **Given** an open issue whose status this run differs from the status stored
+  when the run began, the stored value having been read successfully
+- **When** the tool determines whether to notify (9.1)
+- **Then** the issue is in the hook's payload, which states its previous and
+  current status
+- **And** the first successful read of an issue's status, an unread status
+  (8.13), an unchanged status, and any status on a closed issue never put the
+  issue in the set
+
+### 8.17 A closed issue's outcome names its reason in words
+- **Given** a closed issue, whatever its close reason
+- **When** the tool renders its outcome
+- **Then** the outcome states the reason in the words GitHub's own issue menu
+  uses (e.g. Done, Not planned), led by its deterministic emoji, never the
+  stored value
 
 ---
 

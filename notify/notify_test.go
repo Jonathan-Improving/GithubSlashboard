@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -482,5 +483,38 @@ func TestSummaryPromptSanitizesCompanionOnTheWayIn(t *testing.T) {
 	}
 	if !strings.Contains(itemLine, "note") || !strings.Contains(itemLine, "and") {
 		t.Errorf("item line lost the safe prose content: %s", itemLine)
+	}
+}
+
+// TDD 8.16: the hook payload states an issue's status now and before,
+// sanitized like every other free-text field, and the summary prompt says what
+// moved.
+func TestIssueChangeCarriesPlanningStatusSanitized(t *testing.T) {
+	iss := model.Issue{
+		Repo: "o/n", Number: 3, StatusChanged: true,
+		PlanningStatus: "In `review`", PriorPlanningStatus: "Todo",
+	}
+	changed := ChangesFromIssues([]model.Issue{iss})
+	if len(changed) != 1 || changed[0].PlanningStatus == "" || changed[0].PriorPlanningStatus == "" {
+		t.Fatalf("changes = %+v", changed)
+	}
+
+	tmp := filepath.Join(t.TempDir(), "payload.json")
+	if err := Fire(context.Background(), "cat > "+tmp, time.Second, changed, "s"); err != nil {
+		t.Fatalf("Fire: %v", err)
+	}
+	raw, _ := os.ReadFile(tmp)
+	var got Payload
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	c := got.Changed[0]
+	if c.PlanningStatus != "In review" || c.PriorPlanningStatus != "Todo" {
+		t.Errorf("payload = %q / %q, want sanitized current and prior", c.PlanningStatus, c.PriorPlanningStatus)
+	}
+
+	prompt := summaryPrompt(changed)
+	if !strings.Contains(prompt, `status="In review"`) || !strings.Contains(prompt, `previously="Todo"`) {
+		t.Errorf("summary prompt does not say what moved:\n%s", prompt)
 	}
 }

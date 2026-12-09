@@ -10,6 +10,8 @@
 | H | A single GitHub 5xx or DNS failure aborts the whole run | Medium |
 | I | A terminal PR stored unverified is never re-judged | Low |
 | J | A PR blocked only by a missing required review is placed as the author's move | Medium |
+| K | A review thread the author has replied to as mitigated still counts as the author's move | Medium |
+| L | An assigned issue awaiting the operator is not set apart in a table of its own | Low |
 
 ## C. The CI-failing flag counts any failing check, not just required ones
 
@@ -223,3 +225,50 @@ review-required as awaiting review, whether or not a reviewer is pending. The
 review decision is read each run but not persisted, so a skipped PR's placement
 would need it stored, as `pending_reviewers` is (TDD 1.28).
 
+## K. A review thread the author has replied to as mitigated still counts as the author's move
+
+**Severity**: Medium (it keeps PRs in Awaiting Our Action that are waiting on the
+reviewer, which is the table the operator trusts to mean "your move")
+
+A reviewer leaves soft requests for changes, the author accepts and makes them and
+replies on each thread saying so, and the reviewer has not yet come back to
+re-review. Reviewers conventionally resolve their own threads when they re-review,
+so those threads stay unresolved, and the ball is with the reviewer. The tool
+cannot tell this from feedback nobody has answered: a submitter PR with any
+unresolved thread is placed as the author's move (TDD 4.9), and the model judging
+the trail sees only a count and summary of unresolved threads, never whether the
+author has since replied. The batched thread read takes only the first comment of
+each thread (`comments(first:1)`), so a reply is not acquired at all.
+
+The one existing way out is a re-review request, which hands the move back to the
+reviewer (TDD 4.9b); an author who replies without re-requesting stays stuck.
+
+**Mitigation options**:
+- Read the last comment of each thread as well as the first, and treat a thread
+  whose most recent comment is the author's as answered: not the author's move,
+  though still unresolved. Deterministic, and consistent with how 4.9b reads the
+  trail.
+- Pass the thread's replies to the model and let it judge whether the reply claims
+  the feedback was addressed. Catches a reply that asks a question instead, at the
+  cost of a judgment where a fact is available (the last speaker).
+- Accept it: the reviewer re-requesting review is the intended signal.
+
+## L. An assigned issue awaiting the operator is not set apart in a table of its own
+
+**Severity**: Low (an improvement: the information is on the page, but the operator
+has to scan for it)
+
+PRs have an Awaiting Our Action table, so the ones the operator owes a move on
+stand apart from the ones waiting on someone else. Issues have no equivalent: an
+assigned issue whose Action is Awaiting us sits in the Assigned table beside issues
+waiting on others, distinguishable only by its Action cell. An assignment is an
+explicit ask of the operator (TDD 8.10), so these are the issues most worth
+surfacing.
+
+**Mitigation options**:
+- Split the Assigned issues into an Awaiting Our Action table, with the same
+  purpose and placement as the PR one, for those whose Action is Awaiting us, and
+  leave the rest in Assigned. Matches the request; the Summary counts would follow.
+- Do the same for authored and participating issues whose Action is Awaiting us.
+  Broader, and a participating issue was never an ask of the operator, so it may
+  add noise.

@@ -584,3 +584,113 @@ func TestIssueStatusChangedFalseOnFirstSeenIssue(t *testing.T) {
 		t.Error("a first-seen issue has no prior bucket to transition from and must not set StatusChanged")
 	}
 }
+
+// planningJudgingClassifier builds a classifier over a countingProvider that
+// returns a fixed awaiting_others verdict, with prior as the stored record.
+func planningJudgingClassifier(prior model.Issue) (*Classifier, *countingProvider) {
+	return issueClassifierWithPrior(
+		`{"bucket":"open","action":"awaiting_others","priority":"neutral","companion":"waiting on review","emoji":"🔄"}`,
+		map[string]model.Issue{prior.Key(): prior})
+}
+
+var planningEvents = []model.Event{{Timestamp: issueRefNow.Add(-time.Hour), Kind: model.EventComment, Text: "ping"}}
+
+func withPlanning(i model.Issue, status string) model.Issue {
+	i.PlanningStatus = status
+	return i
+}
+
+// TDD 8.14: a status change alone, conversation unchanged, reaches the provider
+// with the status; an unchanged status still skips it (8.8).
+func TestPlanningStatusChangeReachesProviderForIssue(t *testing.T) {
+	prior := priorUnchangedIssue(planningEvents, 3)
+	prior.PlanningStatus = "Todo"
+	prior.InputFingerprint = issueFingerprint(withPlanning(freshUnchangedIssue(planningEvents, 3), "Todo"))
+
+	c, cp := planningJudgingClassifier(prior)
+	c.classifyIssue(context.Background(), withPlanning(freshUnchangedIssue(planningEvents, 3), "Todo"))
+	if cp.calls != 0 {
+		t.Errorf("provider called %d times for an unchanged status, want 0", cp.calls)
+	}
+
+	c, cp = planningJudgingClassifier(prior)
+	c.classifyIssue(context.Background(), withPlanning(freshUnchangedIssue(planningEvents, 3), "In review"))
+	if cp.calls != 1 {
+		t.Errorf("provider called %d times after a status change, want 1", cp.calls)
+	}
+}
+
+// An issue with no status keeps the fingerprint it had before the input existed,
+// so introducing it does not re-judge every issue (ANTI-PATTERNS #16).
+func TestNoPlanningStatusLeavesIssueFingerprintUntouched(t *testing.T) {
+	iss := freshUnchangedIssue(planningEvents, 3)
+	h := issueFingerprint(iss)
+	if h != issueFingerprint(withPlanning(iss, "")) {
+		t.Error("an issue with no status must hash as before")
+	}
+	if h == issueFingerprint(withPlanning(iss, "Todo")) {
+		t.Error("a status must change the fingerprint")
+	}
+}
+
+// TDD 8.16: a status change on an already-recorded status notifies and carries
+// the previous value; the first read, an unchanged status, and a closed issue do
+// not.
+func TestPlanningStatusNotifiesOnlyOnARealChange(t *testing.T) {
+	judged := model.Issue{
+		Repo: "a/x", Number: 80, Role: model.IssueRoleAuthor, Bucket: model.IssueBucketOpen,
+		Action: model.IssueActionAwaitingOthers, Priority: model.PriorityNeutral,
+		Companion: "waiting on review", Emoji: "🔄", LastActivity: issueRefNow,
+	}
+	fresh := func(status string) model.Issue {
+		return model.Issue{
+			Repo: "a/x", Number: 80, Role: model.IssueRoleAuthor, CommentCount: 1, PlanningStatus: status,
+			Created: issueRefNow, LastActivity: issueRefNow,
+			Events: []model.Event{{Timestamp: issueRefNow, Kind: model.EventComment, Text: "x"}},
+		}
+	}
+	cases := []struct {
+		name         string
+		prior, fresh string
+		want         bool
+	}{
+		{"moved status", "Todo", "In review", true},
+		{"status removed", "Todo", "", true},
+		{"first read is a baseline", "", "Todo", false},
+		{"unchanged", "Todo", "Todo", false},
+	}
+	for _, tc := range cases {
+		p := judged
+		p.PlanningStatus = tc.prior
+		c, _ := planningJudgingClassifier(p)
+		got := c.classifyIssue(context.Background(), fresh(tc.fresh))
+		if got.StatusChanged != tc.want {
+			t.Errorf("%s: StatusChanged = %v, want %v", tc.name, got.StatusChanged, tc.want)
+		}
+		if tc.want && got.PriorPlanningStatus != tc.prior {
+			t.Errorf("%s: PriorPlanningStatus = %q, want %q", tc.name, got.PriorPlanningStatus, tc.prior)
+		}
+	}
+
+	// A closed issue's status is not part of its status.
+	closedPrior := judged
+	closedPrior.Bucket, closedPrior.Action = model.IssueBucketClosed, ""
+	closedPrior.CloseReason = model.IssueCloseReasonCompleted
+	closedPrior.PlanningStatus = "Todo"
+	c, _ := planningJudgingClassifier(closedPrior)
+	f := fresh("In review")
+	f.GitHubClosed = true
+	f.CloseReason = model.IssueCloseReasonCompleted
+	if got := c.classifyIssue(context.Background(), f); got.StatusChanged {
+		t.Error("a status change on a closed issue must not notify")
+	}
+}
+
+// TDD 8.15: the status never moves an issue between sections.
+func TestPlanningStatusNeverClosesAnOpenIssue(t *testing.T) {
+	c, _ := planningJudgingClassifier(model.Issue{Repo: "a/x", Number: 80, Role: model.IssueRoleAuthor})
+	got := c.classifyIssue(context.Background(), withPlanning(freshUnchangedIssue(planningEvents, 3), "In review"))
+	if got.Bucket == model.IssueBucketClosed {
+		t.Errorf("bucket = %q: a status must not close an open issue", got.Bucket)
+	}
+}

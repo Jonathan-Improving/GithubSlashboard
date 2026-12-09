@@ -139,6 +139,16 @@ var closeReasonEmoji = map[model.CloseReason]string{
 	model.CloseReasonInvalid:    "🚫",
 }
 
+// closeReasonLabel is the human-readable name of each close sub-reason, shown
+// in the Outcome column in place of the stored value. A reason with no mapping
+// renders as stored.
+var closeReasonLabel = map[model.CloseReason]string{
+	model.CloseReasonSuperseded: "Superseded",
+	model.CloseReasonCancelled:  "Cancelled",
+	model.CloseReasonStale:      "Stale",
+	model.CloseReasonInvalid:    "Invalid",
+}
+
 // Render produces the full Markdown status document from the store's PRs and
 // issues, the supplied Last Updated string (emitted verbatim, TDD 3.4), and a
 // reference time used to compute ages. The document is titled for the tool rather
@@ -415,6 +425,9 @@ func writeReviewerSection(b *strings.Builder, prs []model.PR, pinnedKeys map[str
 				// no sub-reason; an unverified row's reason is a non-authoritative
 				// default, so it is not shown.
 				sub := string(p.CloseReason)
+				if label := closeReasonLabel[p.CloseReason]; label != "" {
+					sub = label
+				}
 				if e := closeReasonEmoji[p.CloseReason]; e != "" {
 					sub = e + " " + sub
 				}

@@ -44,6 +44,11 @@ type Change struct {
 	Action    string `json:"action,omitempty"`
 	Companion string `json:"companion,omitempty"`
 	Priority  string `json:"priority"`
+	// PlanningStatus and PriorPlanningStatus are an issue's own status now and
+	// when the run began, so the hook can say what moved. Sanitized at the
+	// payload boundary like Companion.
+	PlanningStatus      string `json:"planning_status,omitempty"`
+	PriorPlanningStatus string `json:"prior_planning_status,omitempty"`
 }
 
 // Payload is the JSON object written to the hook command's stdin
@@ -118,6 +123,9 @@ func issueChange(i model.Issue) Change {
 		Action:    string(i.Action),
 		Companion: i.Companion,
 		Priority:  string(i.Priority),
+
+		PlanningStatus:      i.PlanningStatus,
+		PriorPlanningStatus: i.PriorPlanningStatus,
 	}
 }
 
@@ -153,6 +161,12 @@ func summaryPrompt(changed []Change) string {
 		b.WriteString(fmt.Sprintf("- %s %s#%d: bucket=%s", c.Entity, c.Repo, c.Number, c.Bucket))
 		if c.Action != "" {
 			b.WriteString(" action=" + c.Action)
+		}
+		if c.PlanningStatus != "" {
+			b.WriteString(" status=\"" + sanitizeText(c.PlanningStatus) + "\"")
+			if c.PriorPlanningStatus != c.PlanningStatus {
+				b.WriteString(" previously=\"" + sanitizeText(c.PriorPlanningStatus) + "\"")
+			}
 		}
 		if c.Companion != "" {
 			b.WriteString(" note=\"" + sanitizeText(c.Companion) + "\"")
@@ -411,6 +425,8 @@ func Fire(ctx context.Context, hookCmd string, timeout time.Duration, changed []
 	sanitized := make([]Change, len(changed))
 	for i, c := range changed {
 		c.Companion = sanitizeText(c.Companion)
+		c.PlanningStatus = sanitizeText(c.PlanningStatus)
+		c.PriorPlanningStatus = sanitizeText(c.PriorPlanningStatus)
 		sanitized[i] = c
 	}
 	payload := Payload{Summary: sanitizeText(summary), Changed: sanitized}

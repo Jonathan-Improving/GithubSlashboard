@@ -70,7 +70,19 @@ func (c *Classifier) classifyIssue(ctx context.Context, iss model.Issue) model.I
 	// A first-seen issue (no prior record) is not a change — there is nothing
 	// to diff against. Otherwise it notifies when any part of its status moved
 	// this run, not only its bucket (TDD 9.2; ANTI-PATTERNS #13).
-	out.StatusChanged = hadPrior && issueStatusSignature(out) != issueStatusSignature(prior)
+	//
+	// The first successful read of an issue's planning status is a baseline, not
+	// a change (TDD 8.16): with none stored the fresh one is left out of the
+	// comparison, or the first run after this was introduced would notify for
+	// every issue that has a status.
+	fresh := out
+	if prior.PlanningStatus == "" {
+		fresh.PlanningStatus = ""
+	}
+	out.StatusChanged = hadPrior && issueStatusSignature(fresh) != issueStatusSignature(prior)
+	if hadPrior {
+		out.PriorPlanningStatus = prior.PlanningStatus
+	}
 	if hadPrior && !out.StatusChanged {
 		out.ProseHeldBack = proseChange(out.Companion, out.Emoji, prior.Companion, prior.Emoji)
 	}
@@ -283,6 +295,12 @@ func issueFingerprint(iss model.Issue) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%s|%s|%d",
 		last.Timestamp.UTC().Format(time.RFC3339Nano), last.Kind, last.Text, iss.CommentCount)
+	// Planning status is an input to the judgment (TDD 8.14), folded in only
+	// when set so an issue with none keeps the hash it had before the input
+	// existed and is not needlessly re-judged (ANTI-PATTERNS #16).
+	if iss.PlanningStatus != "" {
+		fmt.Fprintf(h, "|planning=%s", iss.PlanningStatus)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -322,14 +340,15 @@ func (c *Classifier) judgeIssue(ctx context.Context, iss model.Issue) provider.R
 		state = "closed"
 	}
 	req := provider.Request{
-		Entity:      provider.EntityIssue,
-		Repo:        iss.Repo,
-		Number:      iss.Number,
-		Role:        string(iss.Role),
-		Operator:    c.operator,
-		State:       state,
-		Events:      provider.CompactEvents(iss.Events),
-		Constraints: provider.IssueConstraintsFrom(c.cfg.CompanionWordsMin, c.cfg.CompanionWordsMax),
+		Entity:         provider.EntityIssue,
+		Repo:           iss.Repo,
+		Number:         iss.Number,
+		Role:           string(iss.Role),
+		Operator:       c.operator,
+		State:          state,
+		PlanningStatus: iss.PlanningStatus,
+		Events:         provider.CompactEvents(iss.Events),
+		Constraints:    provider.IssueConstraintsFrom(c.cfg.CompanionWordsMin, c.cfg.CompanionWordsMax),
 	}
 	return provider.Judge(ctx, c.prov, c.fallback, req, c.cfg.LLMRetryCap, c.cfg.ProviderTimeout, c.cfg.FallbackProviderTimeout, c.log)
 }

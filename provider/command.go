@@ -172,6 +172,13 @@ func buildPrompt(req Request, correction string) (string, error) {
 				"approved means the next move is not theirs unless someone has since asked them "+
 				"for something.\n\n", req.Operator))
 	}
+	if req.PlanningStatus != "" {
+		b.WriteString("planning_status is the status a person set on this issue (backlog, todo, in progress, ")
+		b.WriteString("in review). Take it into account when judging the action and the note: it says where ")
+		b.WriteString("the people involved consider the work to be. It is evidence, not a verdict: it is often ")
+		b.WriteString("left stale, so a status that disagrees with the conversation does not outweigh the ")
+		b.WriteString("conversation. Do not restate it in the note; it is shown beside the note already.\n\n")
+	}
 	b.WriteString("Input (JSON):\n")
 	b.Write(payload)
 	b.WriteString("\n\n")

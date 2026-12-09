@@ -117,3 +117,27 @@ func TestIssuePromptNamesTheEntity(t *testing.T) {
 		t.Errorf("PR prompt does not describe the item as a pull request:\n%s", got)
 	}
 }
+
+// TDD 8.14: the issue's status reaches the model as evidence, only when set.
+func TestIssuePromptCarriesPlanningStatusOnlyWhenSet(t *testing.T) {
+	req := Request{Entity: EntityIssue, Repo: "a/x", Number: 1, Role: "author", State: "open",
+		Constraints: IssueConstraintsFrom(3, 14)}
+	bare, err := buildPrompt(req, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(bare, "planning_status") {
+		t.Errorf("an issue with no status must not mention planning_status:\n%s", bare)
+	}
+
+	req.PlanningStatus = "In review"
+	got, err := buildPrompt(req, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"planning_status": "In review"`, "evidence, not a verdict"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt missing %q:\n%s", want, got)
+		}
+	}
+}

@@ -36,6 +36,28 @@ var issueCloseReasonEmoji = map[model.IssueCloseReason]string{
 	model.IssueCloseReasonReopened:   "🔁",
 }
 
+// planningStatusEmoji maps each planning status to a deterministic glyph, keyed
+// by the lower-cased name. Like the close-reason map it is not model-inferred.
+// The status is GitHub preview text that may gain values, so one this map does
+// not know renders with planningStatusFallbackEmoji rather than failing.
+var planningStatusEmoji = map[string]string{
+	"backlog":     "📥",
+	"todo":        "📋",
+	"in progress": "🚧",
+	"in review":   "👀",
+}
+
+const planningStatusFallbackEmoji = "🏷️"
+
+// issueCloseReasonLabel is the human-readable name of each close reason, the
+// wording GitHub's own issue status menu uses (completed shows as Done).
+var issueCloseReasonLabel = map[model.IssueCloseReason]string{
+	model.IssueCloseReasonCompleted:  "Done",
+	model.IssueCloseReasonNotPlanned: "Not planned",
+	model.IssueCloseReasonDuplicate:  "Duplicate",
+	model.IssueCloseReasonReopened:   "Reopened",
+}
+
 // issueRoleSection is one per-role grouping of the Issues half: its glyph and
 // label, in the order the sections appear. Assigned comes first because an
 // assignment is an explicit ask of the operator (TDD 8.6, 8.10).
@@ -103,40 +125,56 @@ func writeIssuesSection(b *strings.Builder, issues []model.Issue, now time.Time)
 
 // writeActiveIssueTable emits one open-issue table.
 func writeActiveIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time) {
-	b.WriteString(heading + "\n\n")
-	if len(issues) == 0 {
-		b.WriteString("_None._\n\n")
-		return
-	}
-	b.WriteString("| Repo | Issue | Title | Created | Age | Updated | Action | Status |\n")
-	b.WriteString("|------|-------|-------|---------|-----|---------|--------|--------|\n")
-	for _, i := range issues {
-		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s | %s |\n",
-			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title),
-			i.Created.Format(dateLayout), age(now, i.Created),
-			updated(now, i.LastActivity), issueActionCell(i), issueStatusCell(i)))
-	}
-	b.WriteString("\n")
+	writeOpenIssueTable(b, heading, issues, now, "Status", issueStatusCell)
 }
 
 // writeStaleIssueTable emits one stale-issue table. Its shape matches the active
 // table — a stale issue is still open upstream, so the same columns apply; the
 // Reason column carries whatever note explains the quiet.
 func writeStaleIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time) {
+	writeOpenIssueTable(b, heading, issues, now, "Reason", issueNoteCell)
+}
+
+// writeOpenIssueTable emits a table of open issues whose last column is the
+// note column named lastCol, rendered by lastCell. The issue's own planning
+// status leads that cell, rendered from the fact and never from the model's
+// note (TDD 8.11).
+func writeOpenIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time, lastCol string, lastCell func(model.Issue) string) {
 	b.WriteString(heading + "\n\n")
 	if len(issues) == 0 {
 		b.WriteString("_None._\n\n")
 		return
 	}
-	b.WriteString("| Repo | Issue | Title | Created | Age | Updated | Action | Reason |\n")
+	b.WriteString("| Repo | Issue | Title | Created | Age | Updated | Action | " + lastCol + " |\n")
 	b.WriteString("|------|-------|-------|---------|-----|---------|--------|--------|\n")
 	for _, i := range issues {
 		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title),
 			i.Created.Format(dateLayout), age(now, i.Created),
-			updated(now, i.LastActivity), issueActionCell(i), issueNoteCell(i)))
+			updated(now, i.LastActivity), issueActionCell(i), withPlanningStatus(i, lastCell(i))))
 	}
 	b.WriteString("\n")
+}
+
+// withPlanningStatus leads a note cell with the issue's own planning status,
+// `👀 In review / <note>`, when it has one: a fixed emoji for the status, its
+// name, then the model's cell. It is added after the note is built, so it shows
+// whether or not the model produced a note, and an unverified or note-less row
+// still states it; with no note there is nothing to follow the slash. The text
+// is GitHub's, flattened to one table-safe line all the same.
+func withPlanningStatus(i model.Issue, cell string) string {
+	if i.PlanningStatus == "" {
+		return cell
+	}
+	emoji, ok := planningStatusEmoji[strings.ToLower(strings.TrimSpace(i.PlanningStatus))]
+	if !ok {
+		emoji = planningStatusFallbackEmoji
+	}
+	lead := emoji + " " + companionText(i.PlanningStatus)
+	if cell == "—" {
+		return lead
+	}
+	return lead + " / " + cell
 }
 
 // writeClosedIssueTable emits one closed issue table. The outcome carries
@@ -163,6 +201,9 @@ func issueOutcome(i model.Issue) string {
 	reason := string(i.CloseReason)
 	if reason == "" {
 		return "🚪 CLOSED"
+	}
+	if label := issueCloseReasonLabel[i.CloseReason]; label != "" {
+		reason = label
 	}
 	if e := issueCloseReasonEmoji[i.CloseReason]; e != "" {
 		reason = e + " " + reason

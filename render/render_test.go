@@ -243,7 +243,7 @@ func TestReviewerBallHoldingAndDone(t *testing.T) {
 		"⏳",                               // pending marker
 		"## ✅ Done - Closed / Merged (1)", // the closed reviewer PR
 		"| Repo | PR | Title | Outcome | Notes |",
-		outcomeClosed + " / ♻️ superseded", // sub-reason with deterministic emoji, new format (TDD 3.1)
+		outcomeClosed + " / ♻️ Superseded", // sub-reason with deterministic emoji, new format (TDD 3.1)
 		"♻️ replaced by PR five",           // emoji-prefixed Notes cell on the Done table
 	} {
 		if !strings.Contains(md, want) {
@@ -645,7 +645,7 @@ func TestDoneOutcomeSubReasonFormat(t *testing.T) {
 		Bucket: model.BucketClosed, CloseReason: model.CloseReasonCancelled, ClosedAt: &closed,
 		Priority: model.PriorityNeutral, Companion: "dropped by author", Emoji: "🗑️"}}
 	md := Render(prs, nil, nil, "x", refNow)
-	if !strings.Contains(md, outcomeClosed+" / 🗑️ cancelled") {
+	if !strings.Contains(md, outcomeClosed+" / 🗑️ Cancelled") {
 		t.Errorf("outcome should be 'PRIMARY / <emoji> sub-reason':\n%s", md)
 	}
 	if strings.Contains(md, "(cancelled)") {

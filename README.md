@@ -31,6 +31,8 @@ nothing there for a model to read.
 - **Pull requests and issues in one document**: PRs split by role and status, then
   issues split by whether they're assigned to you, you opened them, or you joined
   in, with settled issues archived under a Closed section.
+  An issue's own GitHub status (Backlog, Todo, In progress, In review) is shown
+  beside the model's note, and a change to it notifies you.
 - **YAML source of truth**: all state lives in one auditable YAML file; the Markdown
   is a pure render of it, regenerable and diffable.
 - **Read-only by design**: only ever reads GitHub — it can never comment, review,

@@ -50,9 +50,13 @@ type Request struct {
 	// State is the raw upstream state, so the model honors the immutable floors.
 	// Carried as a plain string for the same reason as Role: an issue has no
 	// merged state.
-	State       string        `json:"github_state"`
-	Events      []model.Event `json:"events"`
-	Constraints Constraints   `json:"constraints"`
+	State string `json:"github_state"`
+	// PlanningStatus is the issue's own status (Backlog, Todo, In progress, In
+	// review), set by people and so evidence for the judgment, not a verdict.
+	// Absent for a PR and for an issue with none.
+	PlanningStatus string        `json:"planning_status,omitempty"`
+	Events         []model.Event `json:"events"`
+	Constraints    Constraints   `json:"constraints"`
 }
 
 // Constraints carries the word bounds and the valid enum vocabularies the

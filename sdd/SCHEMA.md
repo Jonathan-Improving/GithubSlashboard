@@ -266,6 +266,7 @@ them, and vice versa (TDD 2.5).
 | `bucket` | `bucket` (issue) | yes | Classification. |
 | `action` | `action` (issue) | no | Present iff `bucket: open`. |
 | `close_reason` | `close_reason` (issue) | no | Present iff `bucket: closed`; GitHub's `state_reason`. |
+| `planning_status` | `string` | no | The issue's own status as GitHub shows it (Backlog, Todo, In progress, In review), read for an open issue. Absent when the issue has none, or none has been read yet. A status that could not be read this run keeps the stored value (TDD 8.13). Not a Projects v2 board's Status field. |
 | `priority` | `priority` | yes | Inferred urgency. |
 | `companion` | `string` | no | Inferred note, 3–14 words (config bounds). Absent when the issue had no conversation to judge (TDD 8.3) or judgment was unavailable. |
 | `emoji` | `string` | no | Model-inferred single-glyph summary prefixing the note cell. Absent whenever `companion` is. |
@@ -420,6 +421,7 @@ in the trail, so the latest authoritative event governs (TDD 4.4).
 | `role` | `string` | yes | Operator's relationship to the item. Entity-specific: `submitter`/`reviewer` for a PR, `assignee`/`author`/`participant` for an issue. Valid values are named in `constraints.roles`. |
 | `operator` | `string` | no | The operator's own GitHub login. Lets the model tell which event-trail authors are the operator versus other people, so it can judge whose court the ball is in — an unresolved thread or question the operator raised waits on the other party, not on the operator, and the operator having already reviewed means the next move is not theirs unless someone has since asked them for something. Omitted when unknown, in which case the model falls back to `role` and the trail alone. |
 | `github_state` | `string` | yes | Raw upstream state, so the model honors the immutable floors. `open`/`closed`/`merged` for a PR (draft is not a state here — it is an open-PR sub-attribute that flows through the trail as ready/draft transitions, TDD 4.4); `open`/`closed` for an issue, which has no merged state. |
+| `planning_status` | `string` | no | The issue's own status (Backlog, Todo, In progress, In review). Evidence the judgment accounts for, not a verdict (TDD 8.14). Omitted for a PR and for an issue with none. |
 | `events` | `event[]` | yes | Chronological event trail. |
 | `constraints` | `object` | yes | The word bounds and the valid enum vocabularies **this entity's** response must satisfy. |
 
@@ -604,7 +606,8 @@ never be the thing that breaks the dashboard (TDD 9.5).
 **Trust boundary**: `summary` and every `change.companion` are model-generated
 text ultimately derived from GitHub-sourced content the operator does not
 control — PR titles, descriptions, comments, issue text — some of it written by
-other people. Both fields are sanitized before the payload is built: every
+other people. `planning_status` and `prior_planning_status` get the same treatment.
+These fields are sanitized before the payload is built: every
 character outside natural-language prose (Unicode letters, marks, digits,
 spaces, ordinary punctuation) and emoji is stripped, deterministically removing
 the characters that actually enable command injection — backtick, `$`,
@@ -651,8 +654,10 @@ sanitizing whatever the provider ultimately returns on the way out.
 | `action` | `string` | no | Present iff `bucket: open`. |
 | `companion` | `string` | no | The freshly inferred note. Absent if this run's judgment came back unverified — an unverified item still counts as "changed" (its inputs moved, prompting the judgment attempt) even though the judgment itself did not produce a usable note. |
 | `priority` | `string` | yes | The item's freshly judged priority. |
+| `planning_status` | `string` | no | An issue's current own status. Sanitized like `companion`. Omitted for a PR and for an issue with none. |
+| `prior_planning_status` | `string` | no | The same, as stored when the run began, so the hook can say what moved (TDD 8.16). The one `prior_*` field: a status change moves no other field the hook carries. |
 
-Only the item's **new** state is carried; there is no `previous_*` field. The
+Apart from `prior_planning_status`, only the item's **new** state is carried; there is no other `previous_*` field. The
 hook's purpose is to say *this needs a look*, not to reconstruct history — the
 status document remains the record of what changed and why.
 

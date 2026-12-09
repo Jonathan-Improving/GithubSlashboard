@@ -704,6 +704,15 @@ changing such a rule, test the cached path explicitly — a test that classifies
 fresh PR passes while the deployed rows stay wrong. Severity: Medium (silent; the
 fix looks deployed and is not).
 
+**Recurrence (a new fact on the crawl)**: The same shape, one layer up. A new
+per-item fact read only while an item is crawled was acquired for just the
+handful of items due that run, because the crawl skips idle items on a schedule
+and carries their stored row. The rest showed nothing until each came due, and a
+change to the fact on an idle item went unseen for days, since it did not reliably
+touch the item's updated time. Reading it for every live item ahead of the crawl
+decision, and treating a change as a reason to crawl, fixed it. The tell: a run
+logging zero items crawled while the new fact is supposed to be visible.
+
 
 ---
 

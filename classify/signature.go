@@ -38,9 +38,15 @@ func statusSignature(p model.PR) string {
 // disposition, so it is included; Age/Updated are excluded for the same reason
 // as on a PR.
 func issueStatusSignature(i model.Issue) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%s",
+	// Planning status is part of an open issue's status (TDD 8.16); a closed
+	// issue no longer shows one, so a change on it is not a change.
+	planning := ""
+	if i.Bucket != model.IssueBucketClosed {
+		planning = i.PlanningStatus
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s",
 		i.Bucket, i.Action, i.Priority,
-		i.CloseReason, i.LastActivity.UTC().Format(time.RFC3339Nano))
+		i.CloseReason, i.LastActivity.UTC().Format(time.RFC3339Nano), planning)
 }
 
 // proseChange returns the prior prose to hand the Prose Diff Checker when the
