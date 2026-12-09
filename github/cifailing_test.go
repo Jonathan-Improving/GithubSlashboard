@@ -58,7 +58,7 @@ func TestSummarizeChecksReportsFailing(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, failing := summarizeChecks(c.runs)
+			_, failing := summarizeChecks(c.runs, false, nil)
 			if failing != c.wantFailing {
 				t.Errorf("failing = %v, want %v", failing, c.wantFailing)
 			}
@@ -74,7 +74,7 @@ func TestSummarizeChecksFailingAgreesWithEventText(t *testing.T) {
 		plainRun("build", "completed", "success"),
 		plainRun("pecl", "completed", "failure"),
 	}
-	ev, failing := summarizeChecks(runs)
+	ev, failing := summarizeChecks(runs, false, nil)
 	if ev == nil {
 		t.Fatal("expected an event")
 	}

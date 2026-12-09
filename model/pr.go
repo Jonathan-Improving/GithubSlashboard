@@ -88,6 +88,12 @@ type PR struct {
 	// persisted.
 	UnresolvedThreads int `yaml:"-" json:"-"`
 
+	// UnresolvedThreadIDs are the GraphQL node IDs of those same open threads,
+	// sorted. They feed the unchanged-input fingerprint so one thread resolved
+	// and another opened (same count) still reads as a change (TDD 4.13).
+	// Recomputed each run; not persisted.
+	UnresolvedThreadIDs []string `yaml:"-" json:"-"`
+
 	// ChangesRequested is true when GitHub's overall review decision for the PR
 	// is CHANGES_REQUESTED: a reviewer's standing verdict that the author owes
 	// the next move, which holds even when every thread has been resolved (the
@@ -114,6 +120,15 @@ type PR struct {
 	// persisted, because a PR the revisit schedule skips is placed from its
 	// stored record (TDD 1.28).
 	PendingReviewers bool `yaml:"pending_reviewers,omitempty" json:"pending_reviewers,omitempty"`
+
+	// ReviewRequired is true when GitHub's review decision for the PR reads
+	// review-required: a required approving review is unmet. Like
+	// PendingReviewers it keeps a merge-blocked submitter PR out of the
+	// author's table, because on an upstream repository the author often cannot
+	// request a reviewer, yet only a maintainer can supply the review (TDD
+	// 4.7a). Recomputed on every crawl and persisted so a skipped PR is placed
+	// from its stored record (TDD 1.28). Open PRs only.
+	ReviewRequired bool `yaml:"review_required,omitempty" json:"review_required,omitempty"`
 
 	Bucket      Bucket      `yaml:"bucket" json:"bucket"`
 	Action      Action      `yaml:"action,omitempty" json:"action,omitempty"`

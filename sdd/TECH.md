@@ -53,7 +53,8 @@ trail does not depend on the API that read it (TDD 1.24). Pins and the unlisted-
 check stay on REST. All GraphQL rides the same authenticated transport, which also paces
 requests and waits out a throttle (a secondary rate limit or exhausted quota) by
 the server's requested delay, retrying a bounded number of times before the run
-aborts. A search page GitHub answers as incomplete (a server-side
+aborts; a transient failure (network or DNS error, 5xx) is retried within the same
+budget with doubling backoff (TDD 1.7a). A search page GitHub answers as incomplete (a server-side
 timeout) is likewise re-asked a configured number of times, and a still-partial
 result is never used; GraphQL search has no incompleteness flag, so a collection
 short of its reported total counts as incomplete (TDD 1.26). Nothing crosses
@@ -112,7 +113,7 @@ harness calls a single provisioned MCP tool (the verdict sink, a loopback
 streamable-HTTP server the provider hosts) whose arguments are the JSON verdict,
 so no terminal output is scraped. Before the trail is handed over, each comment and
 review body is compacted: HTML converted to Markdown and decoration and review-bot
-boilerplate removed, on a copy, so the stored trail and the unchanged-input
+boilerplate removed and over-long text cut in the middle with a marker, on a copy, so the stored trail and the unchanged-input
 fingerprint are untouched (TDD 6.19). Either way the boundary is bounded by a timeout
 and a bounded retry loop (TDD 6.4, 6.5); a provider that fails or times out yields
 an `unverified` row rather than blocking the pipeline. The read tool is

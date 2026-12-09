@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -243,6 +245,8 @@ func (c *Classifier) classifyOpen(ctx context.Context, pr model.PR) model.PR {
 	// degraded fallback, not a real judgment worth repeating forever.
 	fp := fingerprint(pr)
 	if old, ok := c.prior[pr.Key()]; ok && !old.Unverified && fingerprintUnchanged(pr, old.InputFingerprint) {
+		cached := pr
+		pr := &cached
 		pr.Bucket = old.Bucket
 		pr.Action = old.Action
 		pr.Priority = old.Priority
@@ -260,22 +264,28 @@ func (c *Classifier) classifyOpen(ctx context.Context, pr model.PR) model.PR {
 		// the cache. The fingerprint includes ReviewRequested, so a genuinely
 		// live request that later clears already forces a re-judge; this only
 		// catches the inference-cached case where the request was never live.
-		demoteReviewerAwaitingReview(&pr)
+		demoteReviewerAwaitingReview(pr)
 		// The submitter feedback disposition is likewise a hard fact, and the
 		// rule that derives it can change without any input changing (the
 		// fingerprint cannot see that): re-derive it rather than perpetuating a
 		// cached label, except behind a cached conflict, the harder blocker.
-		if a, ok := submitterFeedbackAction(pr); ok && pr.Bucket == model.BucketOpen && pr.Action != model.ActionConflicted {
+		if a, ok := submitterFeedbackAction(*pr); ok && pr.Bucket == model.BucketOpen && pr.Action != model.ActionConflicted {
 			pr.Action = a
 		}
-		if pr.Bucket == model.BucketOpen && submitterAwaitingReReview(pr) && reviewVerdictAction(pr.Action) {
+		if pr.Bucket == model.BucketOpen && submitterAwaitingReReview(*pr) && reviewVerdictAction(pr.Action) {
 			pr.Action = model.ActionAwaitingReview
 		}
 		// StatusChanged is computed centrally in classifyOne from the
 		// prior/fresh signature diff (TDD 9.1) — this carried-forward record
 		// reproduces the prior stored disposition field-for-field by
 		// construction, so that diff correctly finds no change here.
-		return pr
+		// The carried note was written under the disposition it was judged
+		// with. If a deterministic rule has since moved the action, the note
+		// asserts a fact the row no longer shows, so it is not carried: fall
+		// through to a fresh judgment (TDD 4.13b).
+		if pr.Action == old.Action {
+			return *pr
+		}
 	}
 
 	res := c.judge(ctx, pr, model.GitHubStateOpen)
@@ -491,6 +501,11 @@ func (c *Classifier) classifyCarried(pr model.PR) model.PR {
 		pr.Bucket = model.BucketStale
 		pr.Action = ""
 		pr.CIFailing = false
+		// The stored note was written for a live PR and, with no trail to
+		// re-judge from, cannot be trusted to still describe a stale one: drop
+		// it rather than let it contradict the cleared disposition (TDD 4.13b).
+		pr.Companion = ""
+		pr.Emoji = ""
 	}
 	return pr
 }
@@ -621,6 +636,13 @@ func fingerprintWith(pr model.PR, mergeableFlag *bool, state string) string {
 		pr.CIFailing, pr.UnresolvedThreads, mergeable, state, pr.ReviewRequested)
 	// Appended only when set, so every PR without a standing changes-requested
 	// verdict keeps its existing fingerprint and is not needlessly re-judged.
+	// Identity of the open threads, not just their count: a same-count swap
+	// must change the fingerprint. Sorted copy so order never matters.
+	if len(pr.UnresolvedThreadIDs) > 0 {
+		ids := append([]string(nil), pr.UnresolvedThreadIDs...)
+		sort.Strings(ids)
+		fmt.Fprint(h, "|threads:", strings.Join(ids, ","))
+	}
 	if pr.ChangesRequested {
 		fmt.Fprint(h, "|changes_requested")
 	}

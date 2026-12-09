@@ -20,6 +20,10 @@ const (
 	secIssueStale    = "☠"
 	secIssueClosed   = "⛔"
 
+	// headingAwaitingOurAction titles the table of assigned issues awaiting the
+	// operator, the same wording as the PR tables of that purpose.
+	headingAwaitingOurAction = "Awaiting Our Action"
+
 	// markIssueBallWithUs flags an issue awaiting a response from the operator,
 	// used only when the model supplied no emoji of its own.
 	markIssueBallWithUs = "⏳"
@@ -108,6 +112,12 @@ func writeIssuesSection(b *strings.Builder, issues []model.Issue, now time.Time)
 		closedN += len(closed[sec.role])
 	}
 
+	// Awaiting Our Action leads the active sections: the assigned issues whose
+	// disposition is awaiting a response, set apart so the explicit asks of the
+	// operator are not scanned for (TDD 8.18). Assigned keeps the rest.
+	awaitingUs, assigned := splitAwaitingUs(active[model.IssueRoleAssignee])
+	active[model.IssueRoleAssignee] = assigned
+	writeActiveIssueTable(b, fmt.Sprintf("## %s (%d)", headingAwaitingOurAction, len(awaitingUs)), awaitingUs, now)
 	for _, sec := range issueRoleSections {
 		writeActiveIssueTable(b, fmt.Sprintf("## %s %s (%d)", sec.glyph, sec.label, len(active[sec.role])), active[sec.role], now)
 	}
@@ -121,6 +131,19 @@ func writeIssuesSection(b *strings.Builder, issues []model.Issue, now time.Time)
 	for _, sec := range issueRoleSections {
 		writeClosedIssueTable(b, fmt.Sprintf("### %s %s (%d)", sec.glyph, sec.label, len(closed[sec.role])), closed[sec.role])
 	}
+}
+
+// splitAwaitingUs partitions assigned open issues into those awaiting a response
+// from the operator and the rest, preserving order.
+func splitAwaitingUs(rows []model.Issue) (awaitingUs, rest []model.Issue) {
+	for _, i := range rows {
+		if i.Action == model.IssueActionAwaitingResponse {
+			awaitingUs = append(awaitingUs, i)
+		} else {
+			rest = append(rest, i)
+		}
+	}
+	return awaitingUs, rest
 }
 
 // writeActiveIssueTable emits one open-issue table.

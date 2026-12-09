@@ -49,6 +49,30 @@ func TestCarriedPRGoesStaleByAge(t *testing.T) {
 	if got.Bucket != model.BucketStale || got.Action != "" || got.CIFailing {
 		t.Errorf("want stale with no action and no CI flag, got %+v", got)
 	}
+	if got.Companion != "" || got.Emoji != "" {
+		t.Errorf("a stored note must not outlive the live disposition it described (TDD 4.13b), got %q %q", got.Companion, got.Emoji)
+	}
+}
+
+// TDD 4.13b: a cached note is not carried past a deterministic override that
+// moved the action it was written under; the PR is re-judged instead.
+func TestCachedNoteReJudgedWhenOverrideMovesAction(t *testing.T) {
+	now := time.Now()
+	events := []model.Event{{Timestamp: now.Add(-time.Hour), Kind: model.EventComment, Text: "lgtm"}}
+	prior := priorUnchangedPR(events, false, 0, nil, false)
+	prior.Role = model.RoleReviewer // cached awaiting_review with no live request is demoted (TDD 4.8a)
+	fresh := freshUnchangedPR(events, false, 0, nil, false)
+	fresh.Role = model.RoleReviewer
+	c, cp := unchangedOpenClassifierWithPrior(
+		`{"bucket":"open","action":"author_active","priority":"neutral","companion":"fresh note here now","emoji":"🔧"}`,
+		now, map[string]model.PR{prior.Key(): prior})
+	got := c.classifyOne(context.Background(), fresh)
+	if cp.calls != 1 {
+		t.Errorf("provider called %d times, want 1 re-judge", cp.calls)
+	}
+	if got.Companion != "fresh note here now" {
+		t.Errorf("stale cached note carried: %q", got.Companion)
+	}
 }
 
 // TDD 1.14 for issues.

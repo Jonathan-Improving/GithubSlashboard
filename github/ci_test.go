@@ -21,7 +21,7 @@ func run(name, status, conclusion string, completed time.Time) *gh.CheckRun {
 }
 
 func TestSummarizeChecksNilWhenNoRuns(t *testing.T) {
-	if ev, failing := summarizeChecks(nil); ev != nil || failing {
+	if ev, failing := summarizeChecks(nil, false, nil); ev != nil || failing {
 		t.Error("no runs should summarize to nil (nothing to report)")
 	}
 }
@@ -30,7 +30,7 @@ func TestSummarizeChecksPassing(t *testing.T) {
 	e, _ := summarizeChecks([]*gh.CheckRun{
 		run("build", "completed", "success", time.Now()),
 		run("lint", "completed", "success", time.Now()),
-	})
+	}, false, nil)
 	if e == nil || e.Kind != model.EventCIStatus {
 		t.Fatalf("expected a ci_status event, got %+v", e)
 	}
@@ -43,7 +43,7 @@ func TestSummarizeChecksFailingNamesTheCheck(t *testing.T) {
 	e, _ := summarizeChecks([]*gh.CheckRun{
 		run("build", "completed", "success", time.Now()),
 		run("linker", "completed", "failure", time.Now()),
-	})
+	}, false, nil)
 	if e == nil {
 		t.Fatal("expected an event")
 	}
@@ -56,7 +56,7 @@ func TestSummarizeChecksPendingWhenIncomplete(t *testing.T) {
 	e, _ := summarizeChecks([]*gh.CheckRun{
 		run("build", "completed", "success", time.Now()),
 		run("e2e", "in_progress", "", time.Time{}),
-	})
+	}, false, nil)
 	if e == nil || e.Text != "ci: pending" {
 		t.Errorf("text = %q, want 'ci: pending'", func() string {
 			if e == nil {
@@ -73,7 +73,7 @@ func TestSummarizeChecksFailureBeatsPending(t *testing.T) {
 	e, _ := summarizeChecks([]*gh.CheckRun{
 		run("e2e", "in_progress", "", time.Time{}),
 		run("build", "completed", "failure", time.Now()),
-	})
+	}, false, nil)
 	if e == nil || e.Text != "ci: failing — build" {
 		t.Errorf("failure should take precedence over pending, got %+v", e)
 	}
@@ -85,7 +85,7 @@ func TestSummarizeChecksTimestampIsLatestCompletion(t *testing.T) {
 	e, _ := summarizeChecks([]*gh.CheckRun{
 		run("a", "completed", "success", early),
 		run("b", "completed", "success", late),
-	})
+	}, false, nil)
 	if !e.Timestamp.Equal(late) {
 		t.Errorf("timestamp = %s, want latest completion %s", e.Timestamp, late)
 	}

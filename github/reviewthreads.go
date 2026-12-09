@@ -24,6 +24,7 @@ const reviewThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cur
       reviewThreads(first:100,after:$cursor){
         pageInfo{ hasNextPage endCursor }
         nodes{
+          id
           isResolved
           isOutdated
           comments(first:1){ nodes{ author{ login } createdAt } }
@@ -35,6 +36,7 @@ const reviewThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cur
 
 // reviewThread is one review thread reduced to the facts we judge on.
 type reviewThread struct {
+	ID       string
 	Resolved bool
 	Outdated bool
 	Author   string
@@ -49,8 +51,9 @@ type reviewThreadsResult struct {
 
 // reviewThreadNode is one review thread as GraphQL returns it.
 type reviewThreadNode struct {
-	IsResolved bool `json:"isResolved"`
-	IsOutdated bool `json:"isOutdated"`
+	ID         string `json:"id"`
+	IsResolved bool   `json:"isResolved"`
+	IsOutdated bool   `json:"isOutdated"`
 	Comments   struct {
 		Nodes []struct {
 			Author struct {
@@ -87,7 +90,7 @@ type reviewThreadsData struct {
 func threadsFromNodes(nodes []reviewThreadNode) []reviewThread {
 	out := make([]reviewThread, 0, len(nodes))
 	for _, n := range nodes {
-		t := reviewThread{Resolved: n.IsResolved, Outdated: n.IsOutdated}
+		t := reviewThread{ID: n.ID, Resolved: n.IsResolved, Outdated: n.IsOutdated}
 		if len(n.Comments.Nodes) > 0 {
 			t.Author = n.Comments.Nodes[0].Author.Login
 			t.Created = n.Comments.Nodes[0].CreatedAt
@@ -133,6 +136,19 @@ func countUnresolved(threads []reviewThread) int {
 		}
 	}
 	return n
+}
+
+// unresolvedIDs returns the node IDs of the genuinely outstanding threads (same
+// predicate as countUnresolved), sorted so the result is order-independent.
+func unresolvedIDs(threads []reviewThread) []string {
+	var ids []string
+	for _, t := range threads {
+		if !t.Resolved && !t.Outdated {
+			ids = append(ids, t.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // summarizeReviewThreads reduces threads to one event describing the

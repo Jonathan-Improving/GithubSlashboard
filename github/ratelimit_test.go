@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -156,5 +157,53 @@ func TestRequestStatsCountByKind(t *testing.T) {
 	}
 	if s.throttleWaits != 1 || s.remaining["search"] != "4999" {
 		t.Errorf("waits=%d remaining=%v", s.throttleWaits, s.remaining)
+	}
+}
+
+type failThen struct {
+	errs  int
+	codes []int
+	calls int
+}
+
+func (f *failThen) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls++
+	if f.calls <= f.errs {
+		return nil, errors.New("dial tcp: lookup api.github.com: no such host")
+	}
+	i := f.calls - f.errs - 1
+	if i >= len(f.codes) {
+		i = len(f.codes) - 1
+	}
+	return resp(f.codes[i], "x", nil), nil
+}
+
+// TDD 1.7a: DNS/network errors and 5xx are retried with doubling backoff.
+func TestTransientErrorAndServerErrorRetried(t *testing.T) {
+	f := &failThen{errs: 1, codes: []int{502, 200}}
+	tt, slept := harness(f, RateLimitPolicy{Retries: 3, TransientBackoff: time.Second})
+	got, err := tt.RoundTrip(get())
+	if err != nil || got.StatusCode != 200 {
+		t.Fatalf("want 200, got %v %v", got, err)
+	}
+	if len(*slept) != 2 || (*slept)[0] != time.Second || (*slept)[1] != 2*time.Second {
+		t.Fatalf("want 1s,2s backoff, got %v", *slept)
+	}
+}
+
+// TDD 1.7a: a persistent failure surfaces after the retry budget.
+func TestTransientFailureSurfacesAfterBudget(t *testing.T) {
+	f := &failThen{errs: 100}
+	tt, _ := harness(f, RateLimitPolicy{Retries: 2, TransientBackoff: time.Second})
+	if _, err := tt.RoundTrip(get()); err == nil {
+		t.Fatal("want error")
+	}
+	if f.calls != 3 {
+		t.Fatalf("want 3 attempts, got %d", f.calls)
+	}
+	s := &scripted{resps: []*http.Response{resp(503, "x", nil)}}
+	tt, _ = harness(s, RateLimitPolicy{Retries: 1, TransientBackoff: time.Second})
+	if got, _ := tt.RoundTrip(get()); got.StatusCode != 503 || s.calls != 2 {
+		t.Fatalf("want 503 after 2 calls, got %d/%d", got.StatusCode, s.calls)
 	}
 }

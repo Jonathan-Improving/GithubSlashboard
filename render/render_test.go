@@ -743,3 +743,24 @@ func TestCompanionTextFlattensNewlines(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// TestMergeBlockedWithReviewRequiredGoesToAwaitingReview covers the TDD 4.7a
+// split for a block whose only unmet rule is a required review nobody was
+// asked for (an upstream repo): only a maintainer can clear it, so it is not
+// the author's move and reads as pending, not back-and-forth.
+func TestMergeBlockedWithReviewRequiredGoesToAwaitingReview(t *testing.T) {
+	created := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
+	prs := []model.PR{{Repo: "r/z", Number: 1, Title: "needs-first-review", URL: "u", Role: model.RoleSubmitter,
+		Created: created, Bucket: model.BucketOpen, Action: model.ActionMergeBlocked,
+		ReviewRequired: true, Priority: model.PriorityNeutral, Companion: "note"}}
+	md := Render(prs, nil, nil, "x", refNow)
+
+	reviewStart := strings.Index(md, "## 💡 Open — Awaiting Review")
+	pos := strings.Index(md, "needs-first-review")
+	if reviewStart < 0 || pos < reviewStart {
+		t.Fatalf("review-required blocked PR should sit under Awaiting Review\n%s", md)
+	}
+	if !strings.Contains(md, markPending+" blocked from merging — note") {
+		t.Errorf("expected pending marker\n%s", md)
+	}
+}

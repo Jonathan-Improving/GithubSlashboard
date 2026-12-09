@@ -36,6 +36,10 @@ type RateLimitPolicy struct {
 	Retries int           // retries after the first attempt
 	MaxWait time.Duration // longest single wait honoured; longer aborts
 	Spacing time.Duration // minimum gap between consecutive requests
+
+	// TransientBackoff is the first wait before retrying a transient failure
+	// (network error or 5xx); it doubles per retry. The retry budget is Retries.
+	TransientBackoff time.Duration
 }
 
 // throttleTransport spaces requests and, on a throttled response, waits out
@@ -100,9 +104,37 @@ func (t *throttleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		t.stats.recordSent(kindOf(req))
 		resp, err := t.next.RoundTrip(req)
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil || attempt >= t.policy.Retries {
+				return nil, err
+			}
+			next, rerr := rewind(req)
+			if rerr != nil {
+				return nil, err
+			}
+			wait := t.transientWait(attempt)
+			t.log.Warn("github request failed, retrying", "error", err.Error(),
+				"wait", wait.String(), "attempt", attempt+1, "of", t.policy.Retries)
+			if serr := t.sleep(ctx, wait); serr != nil {
+				return nil, fmt.Errorf("waiting to retry github request: %w", serr)
+			}
+			req = next
+			continue
 		}
 		t.stats.recordQuota(resp)
+		if isTransientStatus(resp.StatusCode) && attempt < t.policy.Retries {
+			if next, rerr := rewind(req); rerr == nil {
+				wait := t.transientWait(attempt)
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				t.log.Warn("github server error, retrying",
+					"status", resp.StatusCode, "wait", wait.String(), "attempt", attempt+1, "of", t.policy.Retries)
+				if serr := t.sleep(ctx, wait); serr != nil {
+					return nil, fmt.Errorf("waiting to retry github request: %w", serr)
+				}
+				req = next
+				continue
+			}
+		}
 		wait, throttled := t.throttleWait(resp)
 		if !throttled {
 			return resp, nil
@@ -129,6 +161,21 @@ func (t *throttleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 		req = next
 	}
+}
+
+// isTransientStatus reports a server-side failure worth retrying (TDD 1.7a).
+func isTransientStatus(code int) bool {
+	switch code {
+	case http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// transientWait is the exponential backoff before retry number attempt+1.
+func (t *throttleTransport) transientWait(attempt int) time.Duration {
+	return t.policy.TransientBackoff << uint(attempt)
 }
 
 // rewind returns a request safe to send again, or an error if its body cannot

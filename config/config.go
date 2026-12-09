@@ -105,6 +105,11 @@ const (
 	// DefaultGitHubIncompleteSearchPause is the wait between those attempts.
 	DefaultGitHubIncompleteSearchPause = 5 * time.Second
 
+	// DefaultGitHubTransientBackoff is the first wait before retrying a GitHub
+	// request that failed transiently (network or DNS error, 500/502/503/504);
+	// it doubles per retry, within the same retry count as throttling.
+	DefaultGitHubTransientBackoff = 2 * time.Second
+
 	// DefaultGitHubRequestSpacing is the minimum gap between consecutive GitHub
 	// requests, keeping the sequential crawl below the burst pattern that
 	// triggers secondary limits.
@@ -286,6 +291,8 @@ type Config struct {
 	GitHubRateLimitRetries int
 	GitHubRateLimitMaxWait time.Duration
 	GitHubRequestSpacing   time.Duration
+	// GitHubTransientBackoff is the first backoff for transient failures.
+	GitHubTransientBackoff time.Duration
 
 	// GitHubIncompleteSearchRetries and GitHubIncompleteSearchPause govern
 	// re-asking an incomplete search page (TDD 1.2a). Retries 0 = no retry.
@@ -386,6 +393,7 @@ func Default() Config {
 		GitHubRateLimitRetries: DefaultGitHubRateLimitRetries,
 		GitHubRateLimitMaxWait: DefaultGitHubRateLimitMaxWait,
 		GitHubRequestSpacing:   DefaultGitHubRequestSpacing,
+		GitHubTransientBackoff: DefaultGitHubTransientBackoff,
 
 		GitHubIncompleteSearchRetries: DefaultGitHubIncompleteSearchRetries,
 		GitHubIncompleteSearchPause:   DefaultGitHubIncompleteSearchPause,
@@ -609,7 +617,7 @@ func (c Config) Validate() error {
 	if c.GitHubIncompleteSearchRetries < 0 || c.GitHubIncompleteSearchPause < 0 {
 		return fmt.Errorf("github incomplete-search retries and pause must be >= 0")
 	}
-	if c.GitHubRateLimitMaxWait < 0 || c.GitHubRequestSpacing < 0 {
+	if c.GitHubRateLimitMaxWait < 0 || c.GitHubRequestSpacing < 0 || c.GitHubTransientBackoff < 0 {
 		return fmt.Errorf("github rate-limit max wait and request spacing must be >= 0")
 	}
 	if c.StaleAgeThreshold <= 0 {

@@ -67,7 +67,7 @@ func gqlPR7(commentsNext bool) string {
   {"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"bob"},"createdAt":"2026-01-03T13:00:00Z"}]}}]},
  "commits":{"nodes":[{"commit":{"oid":"abc","committedDate":"2026-01-03T18:00:00Z","checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[
   {"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[
-   {"name":"lint","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-04T00:00:00Z"},
+   {"name":"lint","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-04T00:00:00Z","isRequired":true},
    {"name":"test","status":"IN_PROGRESS","conclusion":null,"completedAt":null}]}}]}}}]}}}`, commentsNext)
 }
 
@@ -104,7 +104,7 @@ func (s *readStub) handler(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		q := string(b)
 		switch {
-		case strings.Contains(q, "fragment pr on"):
+		case strings.Contains(q, "on PullRequest"):
 			s.batches++
 			_, _ = fmt.Fprintf(w, `{"data":{"i0":%s}}`, gqlPR7(s.commentsNext))
 		case strings.Contains(q, "fragment issue on"):
@@ -405,5 +405,22 @@ func TestBatchReadsReRequestedReviewers(t *testing.T) {
 	}
 	if want := []string{"carol", "copilot[bot]"}; !reflect.DeepEqual(parts.facts.RequestedReviewers, want) {
 		t.Errorf("requested reviewers = %v, want %v", parts.facts.RequestedReviewers, want)
+	}
+}
+
+// TestPRQueryAsksRequiredPerItem proves each PR alias gets a fragment bound to
+// its own number variable, since a check's required-ness is per pull request.
+func TestPRQueryAsksRequiredPerItem(t *testing.T) {
+	q, _, err := batchQuery("pullRequest", "pr", prFragment, []string{"o/a", "o/b"}, []int{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"...pr0", "...pr1", "fragment pr0 on", "fragment pr1 on",
+		"isRequired(pullRequestNumber:$n0)", "isRequired(pullRequestNumber:$n1)",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("query lacks %q", want)
+		}
 	}
 }

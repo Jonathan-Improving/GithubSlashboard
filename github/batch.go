@@ -136,7 +136,11 @@ var commentSelection = fmt.Sprintf(`comments(first:%d){ totalCount pageInfo{ has
 	connPage, actorFields)
 
 // prFragment reads everything the REST path reads for one PR (TDD 1.24).
-var prFragment = fmt.Sprintf(`fragment pr on PullRequest {
+//
+// A check run's required-ness is asked of one pull request by number, so the
+// fragment carries numberMarker and fragmentNameMarker, which batchQuery
+// instantiates once per alias (TDD 4.10).
+var prFragment = fmt.Sprintf(`fragment `+fragmentNameMarker+` on PullRequest {
   title url createdAt updatedAt state merged mergedAt closedAt
   author%[2]s
   mergeable mergeStateStatus
@@ -148,11 +152,11 @@ var prFragment = fmt.Sprintf(`fragment pr on PullRequest {
   timelineItems(first:%[1]d, itemTypes:[%[4]s]){ pageInfo{ hasNextPage endCursor } %[5]s }
   reviewDecision
   reviewThreads(first:%[1]d){ pageInfo{ hasNextPage endCursor }
-    nodes{ isResolved isOutdated comments(first:1){ nodes{ author{ login } createdAt } } } }
+    nodes{ id isResolved isOutdated comments(first:1){ nodes{ author{ login } createdAt } } } }
   commits(last:1){ nodes{ commit{ oid committedDate
     checkSuites(first:%[6]d){ pageInfo{ hasNextPage }
       nodes{ checkRuns(first:%[1]d, filterBy:{checkType:LATEST}){ pageInfo{ hasNextPage }
-        nodes{ name status conclusion completedAt } } } } } } }
+        nodes{ name status conclusion completedAt isRequired(pullRequestNumber:`+numberMarker+`) } } } } } } }
 }`, connPage, actorFields, commentSelection, itemTypeFilter(prTimelineTypes), timelineSelection(prTimelineTypes...), checkSuitePage)
 
 // issueFragment reads everything the REST path reads for one issue (TDD 1.24).
@@ -162,24 +166,42 @@ var issueFragment = fmt.Sprintf(`fragment issue on Issue {
   timelineItems(first:%[3]d, itemTypes:[%[4]s]){ pageInfo{ hasNextPage endCursor } %[5]s }
 }`, actorFields, commentSelection, connPage, itemTypeFilter(issueTimelineTypes), timelineSelection(issueTimelineTypes...))
 
+const (
+	// numberMarker stands for the item's number variable inside a fragment
+	// that needs it; fragmentNameMarker for the fragment's own name.
+	numberMarker       = "@NUMBER@"
+	fragmentNameMarker = "@FRAGMENT@"
+)
+
 // batchQuery builds one aliased query reading each (repo, number) through
 // field (pullRequest or issue) with fragment. Alias i<n> is item n.
 func batchQuery(field, fragmentName, fragment string, repos []string, numbers []int) (string, map[string]any, error) {
-	var decl, body []string
+	var decl, body, frags []string
 	vars := map[string]any{}
+	perItem := strings.Contains(fragment, numberMarker)
 	for i := range repos {
+		spread := fragmentName
+		if perItem {
+			// The fragment varies by item number, so each alias gets its own.
+			spread = fmt.Sprintf("%s%d", fragmentName, i)
+			frags = append(frags, strings.NewReplacer(
+				fragmentNameMarker, spread, numberMarker, fmt.Sprintf("$n%d", i)).Replace(fragment))
+		}
 		owner, name, err := splitRepo(repos[i])
 		if err != nil {
 			return "", nil, err
 		}
 		decl = append(decl, fmt.Sprintf("$o%[1]d:String!,$r%[1]d:String!,$n%[1]d:Int!", i))
 		body = append(body, fmt.Sprintf("i%[1]d: repository(owner:$o%[1]d,name:$r%[1]d){ %[2]s(number:$n%[1]d){ ...%[3]s } }",
-			i, field, fragmentName))
+			i, field, spread))
 		vars[fmt.Sprintf("o%d", i)] = owner
 		vars[fmt.Sprintf("r%d", i)] = name
 		vars[fmt.Sprintf("n%d", i)] = numbers[i]
 	}
-	q := fmt.Sprintf("query(%s){\n%s\n}\n%s", strings.Join(decl, ","), strings.Join(body, "\n"), fragment)
+	if !perItem {
+		frags = []string{fragment}
+	}
+	q := fmt.Sprintf("query(%s){\n%s\n}\n%s", strings.Join(decl, ","), strings.Join(body, "\n"), strings.Join(frags, "\n"))
 	return q, vars, nil
 }
 
@@ -347,6 +369,7 @@ type prNode struct {
 								Status      string     `json:"status"`
 								Conclusion  string     `json:"conclusion"`
 								CompletedAt *time.Time `json:"completedAt"`
+								IsRequired  bool       `json:"isRequired"`
 							} `json:"nodes"`
 						} `json:"checkRuns"`
 					} `json:"nodes"`
@@ -440,8 +463,15 @@ func (n prNode) parts() (prParts, fallbackReason) {
 					run.CompletedAt = &gh.Timestamp{Time: *r.CompletedAt}
 				}
 				parts.checkRuns = append(parts.checkRuns, run)
+				if r.IsRequired {
+					if parts.requiredChecks == nil {
+						parts.requiredChecks = map[string]bool{}
+					}
+					parts.requiredChecks[r.Name] = true
+				}
 			}
 		}
+		parts.requiredKnown = true
 	} else if n.HeadRefOid != "" {
 		return prParts{}, fallbackNoCommits
 	}

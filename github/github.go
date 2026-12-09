@@ -187,7 +187,7 @@ func (c *Client) FetchTracked(ctx context.Context, prior map[string]model.PR, in
 		// judged verdict (bucket, close_reason, priority, companion, emoji) and
 		// the terminal state will not change (TDD 1.5).
 		if !includeTerminal {
-			if old, ok := prior[k]; ok && isTerminal(old) {
+			if old, ok := prior[k]; ok && isSettled(old) {
 				// The prior record is authoritative for the judged verdict and
 				// skips GitHub, but role is re-derived every run from the fresh
 				// searches (submitter wins), not carried from the stored record.
@@ -256,6 +256,13 @@ func (c *Client) FetchTracked(ctx context.Context, prior map[string]model.PR, in
 // isTerminal reports whether a stored PR is merged or closed.
 func isTerminal(p model.PR) bool {
 	return p.Bucket == model.BucketMerged || p.Bucket == model.BucketClosed
+}
+
+// isSettled reports whether a stored PR may be carried forward without a crawl:
+// terminal and holding a trusted verdict. A terminal PR stored unverified is
+// not settled, so the next ordinary run re-crawls and re-judges it (TDD 1.5).
+func isSettled(p model.PR) bool {
+	return isTerminal(p) && !p.Unverified
 }
 
 // carryTerminal returns a stored terminal record to pass through this run
@@ -342,7 +349,7 @@ func (c *Client) recoverUnlisted(ctx context.Context, prior map[string]model.PR,
 	var out []model.PR
 	for _, k := range keys {
 		old := prior[k]
-		if isTerminal(old) {
+		if isSettled(old) {
 			out = append(out, carryTerminal(old, old.Role))
 			continue
 		}
@@ -553,6 +560,10 @@ func (c *Client) attachEventTrail(ctx context.Context, p *model.PR) error {
 	return c.attachTrailFrom(ctx, p, facts)
 }
 
+// reviewDecisionRequired is GitHub's review decision when a required approving
+// review has not been given.
+const reviewDecisionRequired = "REVIEW_REQUIRED"
+
 // pullFacts is what the trail needs from the PR resource itself, whichever API
 // supplied it.
 type pullFacts struct {
@@ -675,7 +686,11 @@ type prParts struct {
 	reviews   []*gh.PullRequestReview
 	timeline  []*gh.Timeline
 	checkRuns []*gh.CheckRun
-	threads   reviewThreadsResult
+	// requiredChecks names the check runs GitHub reports as required for the
+	// PR to merge. requiredKnown is false on the REST path, which cannot say.
+	requiredChecks map[string]bool
+	requiredKnown  bool
+	threads        reviewThreadsResult
 	// headCommitted is when the head commit was committed: the latest push,
 	// merges from the base branch included. Zero when unknown.
 	headCommitted time.Time
@@ -733,7 +748,7 @@ func assemblePRTrail(p *model.PR, parts prParts) {
 	// one latest-authoritative event so a stale comment mentioning an earlier
 	// failure no longer governs (TDD 1.4).
 	if p.GitHubState == model.GitHubStateOpen && f.HeadSHA != "" {
-		ciEvent, failing := summarizeChecks(parts.checkRuns)
+		ciEvent, failing := summarizeChecks(parts.checkRuns, parts.requiredKnown, parts.requiredChecks)
 		// Record the failing state as a fact in its own right, not only as
 		// trail prose: the classifier acts on it deterministically rather
 		// than trusting the model to read it out of the trail (TDD 4.10).
@@ -751,6 +766,8 @@ func assemblePRTrail(p *model.PR, parts prParts) {
 	if p.GitHubState == model.GitHubStateOpen {
 		res := parts.threads
 		p.UnresolvedThreads = countUnresolved(res.Threads)
+		p.UnresolvedThreadIDs = unresolvedIDs(res.Threads)
+		p.ReviewRequired = res.Decision == reviewDecisionRequired
 		// A reviewer asked to review again since requesting changes holds the
 		// next move, though GitHub's decision still reads changes requested
 		// until they re-review (TDD 4.9b).
@@ -921,12 +938,18 @@ func (c *Client) listCheckRuns(ctx context.Context, owner, name, sha string) ([]
 // determination, surfaced separately so the classifier can act on it as a fact
 // rather than relying on the model to read it out of the trail. Returns a nil
 // event when there are no runs.
-func summarizeChecks(runs []*gh.CheckRun) (*model.Event, bool) {
+//
+// When requiredKnown, a failing check counts toward the flag only if it is in
+// required; but if none of the runs is required (an unprotected branch, or one
+// whose rules name no check) every failure counts, so a red build is never
+// missed. Failures that do not count are named in the text as not required.
+func summarizeChecks(runs []*gh.CheckRun, requiredKnown bool, required map[string]bool) (*model.Event, bool) {
 	if len(runs) == 0 {
 		return nil, false
 	}
-	var failing []string
+	var failing, optional []string
 	anyPending := false
+	counted := func(name string) bool { return !requiredKnown || len(required) == 0 || required[name] }
 	var latest time.Time
 	for _, r := range runs {
 		status := strings.ToLower(r.GetStatus())
@@ -940,7 +963,11 @@ func summarizeChecks(runs []*gh.CheckRun) (*model.Event, bool) {
 		}
 		switch concl {
 		case "failure", "timed_out", "action_required", "startup_failure":
-			failing = append(failing, r.GetName())
+			if counted(r.GetName()) {
+				failing = append(failing, r.GetName())
+			} else {
+				optional = append(optional, r.GetName())
+			}
 		}
 	}
 
@@ -952,6 +979,9 @@ func summarizeChecks(runs []*gh.CheckRun) (*model.Event, bool) {
 		text = "ci: pending"
 	default:
 		text = "ci: passing"
+	}
+	if len(failing) == 0 && len(optional) > 0 {
+		text += " (not required, failing: " + strings.Join(optional, ", ") + ")"
 	}
 	if latest.IsZero() {
 		latest = time.Now()

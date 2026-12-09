@@ -200,6 +200,41 @@ func TestFetchTrackedRestampsRoleOnCarriedTerminal(t *testing.T) {
 	}
 }
 
+// A terminal PR the store holds unverified is not carried forward: the ordinary
+// run crawls it again so it can be re-judged (TDD 1.5). The per-PR read is
+// observed as any non-search request; its own outcome is beside the point.
+func TestFetchTrackedRecrawlsUnverifiedTerminal(t *testing.T) {
+	for _, unverified := range []bool{false, true} {
+		var reads int
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/search/issues" || strings.Contains(r.URL.Path, "/search/") {
+				if strings.Contains(r.URL.Query().Get("q"), "author:") {
+					_, _ = w.Write([]byte(searchIssuesResponse(false, 295)))
+				} else {
+					_, _ = w.Write([]byte(searchIssuesResponse(false)))
+				}
+				return
+			}
+			reads++
+			http.Error(w, "{}", http.StatusInternalServerError)
+		}))
+		c := newTestSearchClient(t, ts)
+		prior := map[string]model.PR{"octo/example#295": {
+			Repo: "octo/example", Number: 295, Role: model.RoleSubmitter,
+			Bucket: model.BucketMerged, Unverified: unverified,
+		}}
+		_, _ = c.FetchTracked(t.Context(), prior, false, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		ts.Close()
+		if unverified && reads == 0 {
+			t.Error("unverified terminal PR must be re-crawled, but no per-PR read was made")
+		}
+		if !unverified && reads != 0 {
+			t.Errorf("verified terminal PR must be carried without a crawl, got %d reads", reads)
+		}
+	}
+}
+
 // incompleteThen serves `incomplete` incomplete pages, then a complete one,
 // counting every request it receives.
 func incompleteThen(incomplete int, hits *int) http.HandlerFunc {

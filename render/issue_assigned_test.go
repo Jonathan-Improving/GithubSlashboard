@@ -88,3 +88,36 @@ func TestSummaryCarriesAssigneeRow(t *testing.T) {
 		t.Errorf("summary should list Assignee (issue) before Author (issue)\n%s", md)
 	}
 }
+
+// TestAssignedAwaitingUsGetsOwnTable covers TDD 8.18: an open assigned issue
+// awaiting a response is listed under Awaiting Our Action, ahead of Assigned,
+// and only there; other assigned issues and other roles are unaffected.
+func TestAssignedAwaitingUsGetsOwnTable(t *testing.T) {
+	created := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	mk := func(n int, role model.IssueRole, a model.IssueAction) model.Issue {
+		return model.Issue{Repo: "a/x", Number: n, Title: "T" + string(rune('A'+n)), URL: "u",
+			Role: role, Bucket: model.IssueBucketOpen, Action: a, Created: created, LastActivity: issueNow}
+	}
+	issues := []model.Issue{
+		mk(1, model.IssueRoleAssignee, model.IssueActionAwaitingResponse),
+		mk(2, model.IssueRoleAssignee, model.IssueActionAwaitingOthers),
+		mk(3, model.IssueRoleAuthor, model.IssueActionAwaitingResponse),
+	}
+	md := Render(nil, issues, nil, "x", issueNow)
+	sec := md[strings.Index(md, "# 🗒 Issues"):]
+	aw := strings.Index(sec, "## Awaiting Our Action (1)")
+	as := strings.Index(sec, "## 📌 Assigned (1)")
+	au := strings.Index(sec, "## ✍ Authored (1)")
+	if aw < 0 || as < aw || au < as {
+		t.Fatalf("want Awaiting Our Action (1) before Assigned (1) before Authored (1) (TDD 8.18)\n%s", sec)
+	}
+	if !strings.Contains(sec[aw:as], "[#1]") || strings.Contains(sec[aw:as], "[#2]") {
+		t.Fatalf("awaiting table must hold only issue 1\n%s", sec[aw:as])
+	}
+	if !strings.Contains(sec[as:au], "[#2]") || strings.Contains(sec[as:au], "[#1]") {
+		t.Fatalf("assigned table must hold only issue 2\n%s", sec[as:au])
+	}
+	if strings.Contains(sec[:au], "[#3]") {
+		t.Fatalf("authored awaiting issue must stay under Authored")
+	}
+}

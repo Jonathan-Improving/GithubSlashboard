@@ -468,7 +468,8 @@ func ballWithUs(p model.PR) bool {
 // author's job (ISSUES § C) — the same hard fact also fires when a required
 // review simply has not been given yet by a reviewer who was already asked.
 // So merge-blocked only lands here when there is no reviewer GitHub is still
-// waiting to hear from; otherwise the ball is with that reviewer, same as a
+// waiting to hear from and no required review is unmet (ReviewRequired: on an
+// upstream repo the author cannot request one); otherwise the ball is with that reviewer, same as a
 // plain awaiting_review PR (see PendingReviewers below).
 //
 // Unlike the reviewer split (ballWithUs), which rests on a live GitHub
@@ -482,7 +483,7 @@ func ballWithSubmitter(p model.PR) bool {
 	}
 	switch p.Action {
 	case model.ActionMergeBlocked:
-		return !p.PendingReviewers
+		return !p.PendingReviewers && !p.ReviewRequired
 	case model.ActionChangesRequested, model.ActionAuthorActive, model.ActionConflicted,
 		model.ActionReviewFeedback, model.ActionUnassigned:
 		return true
@@ -504,7 +505,7 @@ func actionNeededCell(p model.PR) string {
 		// Active back-and-forth only while the block is actually the author's
 		// to clear (ballWithSubmitter); with reviewers still pending it is
 		// "not on us" like a plain awaiting_review row.
-		if !p.PendingReviewers {
+		if !p.PendingReviewers && !p.ReviewRequired {
 			marker = markBackForth
 		}
 	}

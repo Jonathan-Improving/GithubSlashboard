@@ -11,7 +11,7 @@ change in front of you.
 | 1 | GitHub data acquisition | 1.1 – 1.29 |
 | 2 | YAML store (source of truth) | 2.1 – 2.6 |
 | 3 | Markdown rendering (pure sink) | 3.1 – 3.7 |
-| 4 | Status classification | 4.1 – 4.14, 4.7a, 4.9b, 4.13a |
+| 4 | Status classification | 4.1 – 4.14, 4.7a, 4.9b, 4.13a, 4.13b |
 | 5 | Stale determination | 5.1 – 5.5 |
 | 6 | Provider / LLM hand-off | 6.1 – 6.20 |
 | 7 | Execution & portability | 7.1 – 7.2 |
@@ -32,6 +32,8 @@ reference them by name.
   how many times a throttled GitHub request is retried (default 3), the longest
   single throttle wait honoured (default 5 minutes), and the minimum gap between
   consecutive GitHub requests (default 250 ms).
+- **`github_transient_backoff`** — the first wait before retrying a transient GitHub
+  failure (network error, 5xx); doubles per retry (default 2 seconds).
 - **`github_incomplete_search_retries` / `github_incomplete_search_pause`** — how many
   times an incomplete search page is re-asked before aborting (default 1; 0 = no
   retry), and the wait between attempts (default 5 seconds).
@@ -120,6 +122,8 @@ reference them by name.
   timeline calls are made for it — and its cached record (bucket, close reason,
   priority, companion, emoji) is carried forward unchanged, because a terminal
   PR will not change and its verdict is already cached
+- **Except** a terminal PR the store holds as unverified: it has no trusted
+  verdict to carry, so it is crawled and re-judged like any other (1.15)
 - **And** when terminal inclusion is switched on (a deliberate deep run) every
   discovered PR is crawled afresh regardless of its stored state
 
@@ -142,6 +146,14 @@ reference them by name.
 - **Then** the tool waits that long and retries, up to the configured retry count,
   and aborts non-destructively (1.2) only if the throttle persists or asks for
   longer than the cap
+
+### 1.7a A transient GitHub failure is retried, not fatal
+- **Given** a GitHub request fails with a network or DNS error, or a 500, 502, 503
+  or 504 response
+- **When** acquisition makes that request
+- **Then** the tool retries it with a doubling backoff, within the same retry count
+  as throttling (1.7), and aborts non-destructively (1.2) only if the failure
+  persists past the last retry
 
 ### 1.8 A run reports how many requests it sent
 - **Given** a run that completes or aborts
@@ -573,9 +585,12 @@ reference them by name.
   those causes — a required review GitHub is still waiting on from a reviewer
   it already asked — is not the author's to clear. So the submitter render
   split (TDD 3.1/4.12a) sends a merge-blocked PR to "Awaiting Our Action" only
-  when GitHub reports no reviewer still pending (`PendingReviewers` false,
-  read off the same single-PR call as `MergeableState`, at no extra cost); with
-  a reviewer still pending it renders under "Open — Awaiting Review" instead,
+  when GitHub reports no reviewer still pending and its review decision does
+  not read review-required (`ReviewRequired` false: an unmet required approving
+  review is a maintainer's to supply even when the author cannot request a
+  reviewer, as on upstream repositories; both facts persisted, TDD 1.28; the
+  pending fact is read off the same single-PR call as `MergeableState`, at no
+  extra cost); with a reviewer pending or a review required it renders under "Open — Awaiting Review" instead,
   same as a plain awaiting_review PR, and its structural marker follows suit
   (⏳ pending-not-us rather than 🔄 back-and-forth) — the "blocked from
   merging" note text itself is unchanged either way, since it remains a true
@@ -677,6 +692,14 @@ reference them by name.
 - **When** classified
 - **Then** it is flagged as having failing CI, assigned deterministically from
   GitHub's check-run conclusions rather than inferred from the event trail
+- **And** a failing check counts only if GitHub reports it as required for that
+  PR to merge (the check run's `isRequired` for the PR's number); an optional
+  check that fails does not raise the flag, and the trail's CI event names it as
+  not required
+- **And** when none of the head commit's checks is required (an unprotected
+  branch, or rules naming no check), or when requiredness cannot be read (a PR
+  read through REST rather than the GraphQL batch), any failing check counts, so
+  a red build is never missed
 - **And** the flag is recorded independently of the Action Needed value, so it
   never replaces or suppresses the PR's review-derived disposition
 - **And** the flag is not applied to a PR the operator merely reviews — another
@@ -730,12 +753,15 @@ reference them by name.
 
 ### 4.13 An unchanged open PR skips the provider call
 - **Given** an open PR whose deterministic inputs — its most recent trail event,
-  CI failing state, unresolved-review-thread count, and mergeability — are
+  CI failing state, the identity of the unresolved review threads (not merely
+  their count), and mergeability — are
   identical to what they were when the stored record was last classified, and
   that stored record was not itself unverified
 - **When** the tool classifies the PR on a subsequent run
 - **Then** it never calls the provider for this PR: the stored bucket, action,
   priority, companion, and emoji are carried forward verbatim
+- **And** one thread resolved and a different one opened, leaving the count
+  unchanged, is a change: the PR is re-judged
 - **And** the GitHub fetch (including check-runs, review threads, and
   mergeability) still runs in full beforehand — only the provider call is
   skipped, never the fact-gathering that would detect a change
@@ -762,6 +788,19 @@ reference them by name.
 - **Note** an unfinished reading carries no information about mergeability, so
   treating it as a value that changed re-judged the PR on every flap, and the
   model's reworded note then fired a notification for a PR that had not moved
+
+### 4.13b A carried-forward note never outlives the disposition it described
+- **Given** a stored note that would be carried forward without a provider call:
+  an unchanged open PR (4.13), or a carried PR that crosses the age threshold (5.2)
+- **When** a deterministic rule moves the action the note was written under (for
+  example the reviewer demotion in 4.8a), or the PR goes stale with no trail to
+  re-judge from
+- **Then** the first case is re-judged by the provider rather than carried, and the
+  second drops its note and emoji (the unavailable marker, 4.5) instead of showing
+  prose that contradicts the cleared action and CI flag
+- **Note** a note is only ever as current as the facts it was inferred from; an
+  unverified fallback already clears it (6.4) and a changed input already forces a
+  re-judge (4.14), so these two carry-forward paths were the remaining gaps
 
 ### 4.14 A first-seen, changed, or previously-unverified PR always reaches the provider
 - **Given** an open PR that either has no prior stored record, or has a prior
@@ -1075,8 +1114,11 @@ reference them by name.
   agents, share widgets) are reduced to their title line, the bot's link targets
   are dropped, and its announcement and tip regions are removed; a person's
   collapsible sections and link targets are left as written
-- **And** no text is truncated to a length, and every other event kind is sent
-  unchanged
+- **And** every other event kind is sent unchanged
+- **And** after compaction, a comment or review body longer than its cap (smaller
+  for a `[bot]` author than for a person) is cut in the middle, keeping its head
+  and its tail, with a marker between them stating how many characters were
+  omitted; text within the cap is untouched, and a cut never splits a character
 - **And** the item's own stored trail, and therefore the unchanged-input
   fingerprint (TDD 4.13, 8.8), are not modified by compaction
 - **And** a body that cannot be converted is sent as received
@@ -1167,7 +1209,8 @@ and an issue with no conversation is never sent to the model.
 - **Given** a store containing both PRs and issues
 - **When** the document is rendered
 - **Then** it ends with an Issues section, separated from the PR content by a
-  horizontal rule, holding five sections, in this order: issues assigned to the
+  horizontal rule, holding six sections, in this order: assigned issues awaiting
+  the operator's response (TDD 8.18), issues assigned to the
   operator, issues they authored, issues they participate in, stale issues, and
   closed issues
 - **And** the stale and closed sections are each split by the same three roles,
@@ -1289,6 +1332,16 @@ and an issue with no conversation is never sent to the model.
 - **Then** the outcome states the reason in the words GitHub's own issue menu
   uses (e.g. Done, Not planned), led by its deterministic emoji, never the
   stored value
+
+### 8.18 An assigned issue awaiting the operator is set apart in a table of its own
+- **Given** an open issue assigned to the operator whose Action is awaiting us
+- **When** the document is rendered
+- **Then** it is listed under an Awaiting Our Action table that leads the active
+  issue sections, ahead of Assigned, and not under Assigned
+- **And** assigned issues with any other Action stay under Assigned, and authored
+  or participating issues awaiting us stay in their own role sections
+- **And** the Summary's Assignee row still counts every open assigned issue,
+  across both tables
 
 ---
 

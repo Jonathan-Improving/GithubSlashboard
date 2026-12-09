@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jonathan-Improving/githubslashboard/model"
 )
@@ -61,13 +62,6 @@ func TestCompactHandlesNilAndEmpty(t *testing.T) {
 	}
 	if got := compactOne("alice", model.EventComment, ""); got != "" {
 		t.Errorf("empty text became %q", got)
-	}
-}
-
-func TestCompactNeverTruncates(t *testing.T) {
-	long := strings.Repeat("a plain sentence about the change. ", 2000)
-	if got := compactOne("alice", model.EventComment, long); got != strings.TrimSpace(long) {
-		t.Errorf("plain text of %d chars came back as %d chars", len(long), len(got))
 	}
 }
 
@@ -231,4 +225,35 @@ func TestCompactIsSafeForConcurrentUse(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestCompactEventsCapsLongTextWithMarker(t *testing.T) {
+	long := strings.Repeat("a", maxPersonEventRunes) + "MIDDLE" + strings.Repeat("z", maxPersonEventRunes)
+	got := compactOne("alice", model.EventReview, "HEAD "+long+" TAIL")
+	if n := len([]rune(got)); n > maxPersonEventRunes+len(truncationMarker)+10 {
+		t.Errorf("person text not capped: %d runes", n)
+	}
+	if !strings.HasPrefix(got, "HEAD ") || !strings.HasSuffix(got, " TAIL") {
+		t.Errorf("head and tail not kept")
+	}
+	if !strings.Contains(got, "characters omitted") || strings.Contains(got, "MIDDLE") {
+		t.Errorf("cut not marked or middle kept")
+	}
+}
+
+func TestCompactEventsBotCapSmallerThanPerson(t *testing.T) {
+	text := strings.Repeat("x", maxBotEventRunes+500)
+	if got := compactOne("bot[bot]", model.EventComment, text); !strings.Contains(got, "omitted") {
+		t.Errorf("bot text over its cap was not cut")
+	}
+	if got := compactOne("alice", model.EventComment, text); got != text {
+		t.Errorf("person text under its cap was altered")
+	}
+}
+
+func TestCompactEventsCapIsRuneSafe(t *testing.T) {
+	got := compactOne("alice", model.EventComment, strings.Repeat("é", maxPersonEventRunes*2))
+	if !utf8.ValidString(got) {
+		t.Errorf("cut split a multi-byte rune")
+	}
 }

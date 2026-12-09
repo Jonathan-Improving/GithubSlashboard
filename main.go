@@ -230,9 +230,10 @@ func pipeline(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	// Acquire (read-only GitHub).
 	client, err := ghacq.NewClient(ctx, cfg.GitHubToken, ghacq.RateLimitPolicy{
-		Retries: cfg.GitHubRateLimitRetries,
-		MaxWait: cfg.GitHubRateLimitMaxWait,
-		Spacing: cfg.GitHubRequestSpacing,
+		Retries:          cfg.GitHubRateLimitRetries,
+		MaxWait:          cfg.GitHubRateLimitMaxWait,
+		Spacing:          cfg.GitHubRequestSpacing,
+		TransientBackoff: cfg.GitHubTransientBackoff,
 	}, ghacq.IncompleteSearchPolicy{
 		Retries: cfg.GitHubIncompleteSearchRetries,
 		Pause:   cfg.GitHubIncompleteSearchPause,

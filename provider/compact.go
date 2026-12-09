@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -19,6 +20,17 @@ import (
 // unsafe on a person's words (their collapsible sections, their link targets)
 // applies to these authors only.
 const botAuthorSuffix = "[bot]"
+
+// Per-event text caps, in runes, applied after compaction. A bot's text is
+// mostly findings the status judgment needs only in outline, so its cap is
+// smaller than a person's. A cut event keeps its head and its tail (the
+// conclusion of a long comment tends to sit at the end) and says so in
+// truncationMarker.
+const (
+	maxPersonEventRunes = 6000
+	maxBotEventRunes    = 3000
+	truncationMarker    = "\n[... %d characters omitted: text too long, cut here ...]\n"
+)
 
 // boilerplateSections lists the collapsible-section titles that review bots
 // wrap around reference material the status judgment never needs: a restated
@@ -110,8 +122,8 @@ var htmlConverter = converter.NewConverter(
 // is not charged for markup, tracking links and bot boilerplate. Other event
 // kinds are small, structured and passed through. The input slice is never
 // modified: the same trail still feeds the unchanged-input fingerprint
-// untouched. Text is never truncated; only content with no bearing on status is
-// removed.
+// untouched. Content with no bearing on status is removed, then any event text
+// still over its cap is cut in the middle and marked.
 func CompactEvents(events []model.Event) []model.Event {
 	out := make([]model.Event, len(events))
 	copy(out, events)
@@ -119,9 +131,26 @@ func CompactEvents(events []model.Event) []model.Event {
 		if out[i].Kind != model.EventComment && out[i].Kind != model.EventReview {
 			continue
 		}
-		out[i].Text = compactText(out[i].Text, strings.HasSuffix(out[i].Author, botAuthorSuffix))
+		bot := strings.HasSuffix(out[i].Author, botAuthorSuffix)
+		limit := maxPersonEventRunes
+		if bot {
+			limit = maxBotEventRunes
+		}
+		out[i].Text = capText(compactText(out[i].Text, bot), limit)
 	}
 	return out
+}
+
+// capText cuts text longer than limit runes to its first and last halves with a
+// marker between them stating how much was omitted.
+func capText(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	half := limit / 2
+	omitted := len(runes) - 2*half
+	return string(runes[:half]) + fmt.Sprintf(truncationMarker, omitted) + string(runes[len(runes)-half:])
 }
 
 // compactText cleans one comment or review body. Any conversion failure leaves
