@@ -120,4 +120,10 @@ func TestAssignedAwaitingUsGetsOwnTable(t *testing.T) {
 	if strings.Contains(sec[:au], "[#3]") {
 		t.Fatalf("authored awaiting issue must stay under Authored")
 	}
+	if strings.Contains(sec[aw:as], "| Action |") || strings.Contains(sec[aw:as], "Awaiting us") {
+		t.Fatalf("awaiting table must have no Action column\n%s", sec[aw:as])
+	}
+	if !strings.Contains(sec[as:au], "| Action |") {
+		t.Fatalf("assigned table keeps its Action column\n%s", sec[as:au])
+	}
 }

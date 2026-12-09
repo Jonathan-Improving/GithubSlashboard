@@ -117,7 +117,7 @@ func writeIssuesSection(b *strings.Builder, issues []model.Issue, now time.Time)
 	// operator are not scanned for (TDD 8.18). Assigned keeps the rest.
 	awaitingUs, assigned := splitAwaitingUs(active[model.IssueRoleAssignee])
 	active[model.IssueRoleAssignee] = assigned
-	writeActiveIssueTable(b, fmt.Sprintf("## %s (%d)", headingAwaitingOurAction, len(awaitingUs)), awaitingUs, now)
+	writeOpenIssueTable(b, fmt.Sprintf("## %s (%d)", headingAwaitingOurAction, len(awaitingUs)), awaitingUs, now, "Status", issueStatusCell, false)
 	for _, sec := range issueRoleSections {
 		writeActiveIssueTable(b, fmt.Sprintf("## %s %s (%d)", sec.glyph, sec.label, len(active[sec.role])), active[sec.role], now)
 	}
@@ -148,33 +148,42 @@ func splitAwaitingUs(rows []model.Issue) (awaitingUs, rest []model.Issue) {
 
 // writeActiveIssueTable emits one open-issue table.
 func writeActiveIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time) {
-	writeOpenIssueTable(b, heading, issues, now, "Status", issueStatusCell)
+	writeOpenIssueTable(b, heading, issues, now, "Status", issueStatusCell, true)
 }
 
 // writeStaleIssueTable emits one stale-issue table. Its shape matches the active
 // table — a stale issue is still open upstream, so the same columns apply; the
 // Reason column carries whatever note explains the quiet.
 func writeStaleIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time) {
-	writeOpenIssueTable(b, heading, issues, now, "Reason", issueNoteCell)
+	writeOpenIssueTable(b, heading, issues, now, "Reason", issueNoteCell, true)
 }
 
 // writeOpenIssueTable emits a table of open issues whose last column is the
 // note column named lastCol, rendered by lastCell. The issue's own planning
 // status leads that cell, rendered from the fact and never from the model's
 // note (TDD 8.11).
-func writeOpenIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time, lastCol string, lastCell func(model.Issue) string) {
+func writeOpenIssueTable(b *strings.Builder, heading string, issues []model.Issue, now time.Time, lastCol string, lastCell func(model.Issue) string, showAction bool) {
 	b.WriteString(heading + "\n\n")
 	if len(issues) == 0 {
 		b.WriteString("_None._\n\n")
 		return
 	}
-	b.WriteString("| Repo | Issue | Title | Created | Age | Updated | Action | " + lastCol + " |\n")
-	b.WriteString("|------|-------|-------|---------|-----|---------|--------|--------|\n")
+	// The Awaiting Our Action table omits the Action column: every row in it is
+	// awaiting us, so the cell would only repeat the heading (TDD 8.18).
+	hdr, sep := "| Repo | Issue | Title | Created | Age | Updated | ", "|------|-------|-------|---------|-----|---------|"
+	if showAction {
+		hdr, sep = hdr+"Action | ", sep+"--------|"
+	}
+	b.WriteString(hdr + lastCol + " |\n")
+	b.WriteString(sep + "--------|\n")
 	for _, i := range issues {
-		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | ",
 			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title),
-			i.Created.Format(dateLayout), age(now, i.Created),
-			updated(now, i.LastActivity), issueActionCell(i), withPlanningStatus(i, lastCell(i))))
+			i.Created.Format(dateLayout), age(now, i.Created), updated(now, i.LastActivity)))
+		if showAction {
+			b.WriteString(issueActionCell(i) + " | ")
+		}
+		b.WriteString(withPlanningStatus(i, lastCell(i)) + " |\n")
 	}
 	b.WriteString("\n")
 }

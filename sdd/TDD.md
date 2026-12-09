@@ -1353,6 +1353,8 @@ and an issue with no conversation is never sent to the model.
   or participating issues awaiting us stay in their own role sections
 - **And** the Summary's Assignee row still counts every open assigned issue,
   across both tables
+- **And** the Awaiting Our Action table has no Action column, since every row in
+  it is awaiting us and the cell would only repeat the heading
 
 ---
 
