@@ -40,6 +40,3 @@ Read all of the above, plus:
   session provider, the terminal/harness interaction, or the unattended write path.
 - `sdd/ISSUES.md` — Known current limitations. Consult it when a problem feels like
   it might already be known.
-- `sdd/PLAN.acquisition-economy.md` — Open plan to cut GitHub requests per run
-  (batched reads, idle-age revisit schedule). Read it before changing the
-  acquisition layer or the per-item crawl.
