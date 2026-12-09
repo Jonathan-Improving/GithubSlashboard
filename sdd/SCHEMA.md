@@ -43,7 +43,8 @@ Unlike every other `action` — which the provider *infers* from the event trail
 on a PR the operator merely reviews is theirs to resolve). None is a value the
 provider may return; the classifier applies them in code. `review_feedback` comes
 from the PR's review-thread resolution state —
-the count of threads that are unresolved and not outdated — and matters because
+the count of threads that are unresolved, not outdated, and not answered by the
+author (their latest comment is not the author's, TDD 4.9c) — and matters because
 an approval can coexist with still-open comments: the model reads that as
 "conditionally approved", which wrongly implies the ball is elsewhere when it is
 with the author. `merge_blocked` comes from GitHub's own `mergeable_state`

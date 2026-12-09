@@ -152,7 +152,7 @@ var prFragment = fmt.Sprintf(`fragment `+fragmentNameMarker+` on PullRequest {
   timelineItems(first:%[1]d, itemTypes:[%[4]s]){ pageInfo{ hasNextPage endCursor } %[5]s }
   reviewDecision
   reviewThreads(first:%[1]d){ pageInfo{ hasNextPage endCursor }
-    nodes{ id isResolved isOutdated comments(first:1){ nodes{ author{ login } createdAt } } } }
+    nodes{ id isResolved isOutdated comments(first:1){ nodes{ author{ login } createdAt } } latest: comments(last:1){ nodes{ author{ login } } } } }
   commits(last:1){ nodes{ commit{ oid committedDate
     checkSuites(first:%[6]d){ pageInfo{ hasNextPage }
       nodes{ checkRuns(first:%[1]d, filterBy:{checkType:LATEST}){ pageInfo{ hasNextPage }

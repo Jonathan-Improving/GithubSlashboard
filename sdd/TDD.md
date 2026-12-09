@@ -11,7 +11,7 @@ change in front of you.
 | 1 | GitHub data acquisition | 1.1 – 1.29 |
 | 2 | YAML store (source of truth) | 2.1 – 2.6 |
 | 3 | Markdown rendering (pure sink) | 3.1 – 3.7 |
-| 4 | Status classification | 4.1 – 4.14, 4.7a, 4.9b, 4.13a, 4.13b |
+| 4 | Status classification | 4.1 – 4.14, 4.7a, 4.9b, 4.9c, 4.13a, 4.13b |
 | 5 | Stale determination | 5.1 – 5.5 |
 | 6 | Provider / LLM hand-off | 6.1 – 6.20 |
 | 7 | Execution & portability | 7.1 – 7.2 |
@@ -132,7 +132,8 @@ reference them by name.
 - **When** the tool assembles its event trail
 - **Then** the trail carries a summary of the PR's **unresolved** review threads
   (those neither resolved nor outdated), naming who raised them, timestamped at
-  the newest such thread so it sorts as a current signal
+  the newest such thread so it sorts as a current signal, and noting separately any
+  of them the author has since replied to ([4.9c](#49c-a-thread-the-author-has-replied-to-is-the-reviewers-move))
 - **And** the trail carries GitHub's overall review decision (approved, changes
   requested, or review still required) as an upstream verdict
 - **Note** resolution state is available only from GitHub's GraphQL API, so this
@@ -675,6 +676,16 @@ reference them by name.
   the other author's to answer), surfaces even on a row that fell to `unverified`,
   loses to a merge conflict when both hold (the harder blocker), and does not
   override the Stale bucket or the merged/closed floors
+
+### 4.9c A thread the author has replied to is the reviewer's move
+- **Given** an open PR the operator authored with a review thread that is neither
+  resolved nor outdated, whose most recent comment is the author's
+- **When** classified
+- **Then** the thread does not count as outstanding feedback: it does not make the
+  PR Review Feedback, and the trail tells the model the author has replied and the
+  reviewer has yet to re-review
+- **Note** the last speaker is the deterministic signal; a thread whose latest
+  comment is anyone else's still counts as the author's move (4.9)
 
 ### 4.9b A re-requested review is the reviewer's move
 - **Given** an open PR the operator authored, where every reviewer who requested

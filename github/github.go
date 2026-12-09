@@ -765,7 +765,7 @@ func assemblePRTrail(p *model.PR, parts prParts) {
 	// tell "approved and done" from "approved, feedback pending" (TDD 1.6).
 	if p.GitHubState == model.GitHubStateOpen {
 		res := parts.threads
-		p.UnresolvedThreads = countUnresolved(res.Threads)
+		p.UnresolvedThreads = countUnresolved(res.Threads, f.Author)
 		p.UnresolvedThreadIDs = unresolvedIDs(res.Threads)
 		p.ReviewRequired = res.Decision == reviewDecisionRequired
 		// A reviewer asked to review again since requesting changes holds the
@@ -774,7 +774,7 @@ func assemblePRTrail(p *model.PR, parts prParts) {
 		standing, reRequested := standingChangesRequested(parts.reviews, f.Author, f.RequestedReviewers)
 		p.ChangesRequested = standing || (res.Decision == "CHANGES_REQUESTED" && !reRequested)
 		p.ReReviewRequested = reRequested && !p.ChangesRequested
-		if ev := summarizeReviewThreads(res.Threads); ev != nil {
+		if ev := summarizeReviewThreads(res.Threads, f.Author); ev != nil {
 			events = append(events, *ev)
 		}
 		if ev := summarizeReviewDecision(res.Decision, f.Updated, p.ReReviewRequested); ev != nil {

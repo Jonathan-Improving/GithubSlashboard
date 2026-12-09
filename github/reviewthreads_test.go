@@ -18,23 +18,23 @@ func TestCountUnresolvedExcludesResolvedAndOutdated(t *testing.T) {
 		{Resolved: true, Outdated: true},   // both
 		{Resolved: false, Outdated: false}, // counts
 	}
-	if got := countUnresolved(threads); got != 2 {
+	if got := countUnresolved(threads, ""); got != 2 {
 		t.Errorf("countUnresolved = %d, want 2", got)
 	}
 }
 
 func TestCountUnresolvedEmpty(t *testing.T) {
-	if got := countUnresolved(nil); got != 0 {
+	if got := countUnresolved(nil, ""); got != 0 {
 		t.Errorf("countUnresolved(nil) = %d, want 0", got)
 	}
 }
 
 func TestSummarizeReviewThreadsNilWhenNothingOutstanding(t *testing.T) {
-	if ev := summarizeReviewThreads(nil); ev != nil {
+	if ev := summarizeReviewThreads(nil, ""); ev != nil {
 		t.Errorf("expected nil event for no threads, got %+v", ev)
 	}
 	resolved := []reviewThread{{Resolved: true}, {Resolved: false, Outdated: true}}
-	if ev := summarizeReviewThreads(resolved); ev != nil {
+	if ev := summarizeReviewThreads(resolved, ""); ev != nil {
 		t.Errorf("expected nil event when all threads settled, got %+v", ev)
 	}
 }
@@ -47,7 +47,7 @@ func TestSummarizeReviewThreadsCountsAndAttributes(t *testing.T) {
 		{Author: "yipin-chen", Created: base.Add(30 * time.Minute)},
 		{Author: "ignored", Created: base.Add(9 * time.Hour), Resolved: true},
 	}
-	ev := summarizeReviewThreads(threads)
+	ev := summarizeReviewThreads(threads, "")
 	if ev == nil {
 		t.Fatal("expected an event")
 	}
@@ -71,7 +71,7 @@ func TestSummarizeReviewThreadsCountsAndAttributes(t *testing.T) {
 }
 
 func TestSummarizeReviewThreadsSingularWording(t *testing.T) {
-	ev := summarizeReviewThreads([]reviewThread{{Author: "a", Created: time.Now()}})
+	ev := summarizeReviewThreads([]reviewThread{{Author: "a", Created: time.Now()}}, "")
 	if ev == nil {
 		t.Fatal("expected an event")
 	}
@@ -159,5 +159,23 @@ func TestReRequestedReviewerNoLongerStands(t *testing.T) {
 		if standing != tc.standing || reRequested != tc.reRequested {
 			t.Errorf("%s: got standing=%v reRequested=%v, want %v %v", tc.name, standing, reRequested, tc.standing, tc.reRequested)
 		}
+	}
+}
+
+func TestAnsweredThreadIsNotTheAuthorsMove(t *testing.T) {
+	threads := []reviewThread{
+		{Author: "rev", LastAuthor: "me"},  // author replied last: reviewer's move
+		{Author: "rev", LastAuthor: "rev"}, // reviewer spoke last: author's move
+		{Author: "rev", LastAuthor: "ME", Resolved: true},
+	}
+	if got := countUnresolved(threads, "me"); got != 1 {
+		t.Errorf("countUnresolved = %d, want 1", got)
+	}
+	if got := countAnswered(threads, "me"); got != 1 {
+		t.Errorf("countAnswered = %d, want 1", got)
+	}
+	ev := summarizeReviewThreads(threads[:1], "me")
+	if ev == nil || !strings.Contains(ev.Text, "replied to") || strings.Contains(ev.Text, "not yet resolved") {
+		t.Errorf("answered-only summary wrong: %+v", ev)
 	}
 }

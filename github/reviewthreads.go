@@ -28,6 +28,7 @@ const reviewThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cur
           isResolved
           isOutdated
           comments(first:1){ nodes{ author{ login } createdAt } }
+          latest: comments(last:1){ nodes{ author{ login } } }
         }
       }
     }
@@ -41,6 +42,9 @@ type reviewThread struct {
 	Outdated bool
 	Author   string
 	Created  time.Time
+	// LastAuthor is who wrote the thread's most recent comment: the last
+	// speaker, which says whose move the thread is (TDD 4.9c).
+	LastAuthor string
 }
 
 // reviewThreadsResult is the outcome of a review-thread query for one PR.
@@ -62,6 +66,13 @@ type reviewThreadNode struct {
 			CreatedAt time.Time `json:"createdAt"`
 		} `json:"nodes"`
 	} `json:"comments"`
+	Latest struct {
+		Nodes []struct {
+			Author struct {
+				Login string `json:"login"`
+			} `json:"author"`
+		} `json:"nodes"`
+	} `json:"latest"`
 }
 
 // reviewThreadConn is a page of review threads.
@@ -95,6 +106,9 @@ func threadsFromNodes(nodes []reviewThreadNode) []reviewThread {
 			t.Author = n.Comments.Nodes[0].Author.Login
 			t.Created = n.Comments.Nodes[0].CreatedAt
 		}
+		if len(n.Latest.Nodes) > 0 {
+			t.LastAuthor = n.Latest.Nodes[0].Author.Login
+		}
 		out = append(out, t)
 	}
 	return out
@@ -125,13 +139,33 @@ func (c *Client) collectReviewThreads(ctx context.Context, owner, name string, n
 	}
 }
 
-// countUnresolved returns the number of threads that are genuinely outstanding:
-// unresolved and not outdated. An outdated thread points at a line the author
-// has already rewritten, so it no longer represents pending work.
-func countUnresolved(threads []reviewThread) int {
+// answered reports whether the PR author wrote the thread's latest comment:
+// they have replied and the reviewer has not come back, so the ball is with
+// the reviewer though the thread stays unresolved (TDD 4.9c).
+func (t reviewThread) answered(prAuthor string) bool {
+	return prAuthor != "" && strings.EqualFold(t.LastAuthor, prAuthor)
+}
+
+// countUnresolved returns the number of threads that are genuinely outstanding
+// for the PR author: unresolved, not outdated, and not already answered by the
+// author. An outdated thread points at a line the author has already
+// rewritten, so it no longer represents pending work.
+func countUnresolved(threads []reviewThread, prAuthor string) int {
 	n := 0
 	for _, t := range threads {
-		if !t.Resolved && !t.Outdated {
+		if !t.Resolved && !t.Outdated && !t.answered(prAuthor) {
+			n++
+		}
+	}
+	return n
+}
+
+// countAnswered returns the unresolved, non-outdated threads whose latest
+// comment is the author's.
+func countAnswered(threads []reviewThread, prAuthor string) int {
+	n := 0
+	for _, t := range threads {
+		if !t.Resolved && !t.Outdated && t.answered(prAuthor) {
 			n++
 		}
 	}
@@ -155,15 +189,16 @@ func unresolvedIDs(threads []reviewThread) []string {
 // outstanding review comments, naming who raised them so the model can weigh
 // them. The timestamp is the newest unresolved thread so it sorts late in the
 // trail as a current signal. Returns nil when nothing is outstanding.
-func summarizeReviewThreads(threads []reviewThread) *model.Event {
-	unresolved := countUnresolved(threads)
-	if unresolved == 0 {
+func summarizeReviewThreads(threads []reviewThread, prAuthor string) *model.Event {
+	unresolved := countUnresolved(threads, prAuthor)
+	answered := countAnswered(threads, prAuthor)
+	if unresolved == 0 && answered == 0 {
 		return nil
 	}
 	authors := map[string]int{}
 	var latest time.Time
 	for _, t := range threads {
-		if t.Resolved || t.Outdated {
+		if t.Resolved || t.Outdated || t.answered(prAuthor) {
 			continue
 		}
 		if t.Author != "" {
@@ -176,15 +211,24 @@ func summarizeReviewThreads(threads []reviewThread) *model.Event {
 	if latest.IsZero() {
 		latest = time.Now()
 	}
-	noun := "threads"
-	if unresolved == 1 {
-		noun = "thread"
+	var text string
+	if unresolved > 0 {
+		noun := "threads"
+		if unresolved == 1 {
+			noun = "thread"
+		}
+		text = fmt.Sprintf("%d unresolved review %s outstanding", unresolved, noun)
+		if by := formatAuthors(authors); by != "" {
+			text += " from " + by
+		}
+		text += " — the author has not yet resolved this feedback"
 	}
-	text := fmt.Sprintf("%d unresolved review %s outstanding", unresolved, noun)
-	if by := formatAuthors(authors); by != "" {
-		text += " from " + by
+	if answered > 0 {
+		if text != "" {
+			text += "; "
+		}
+		text += fmt.Sprintf("%d further unresolved review thread(s) the author has replied to, awaiting the reviewer's re-review", answered)
 	}
-	text += " — the author has not yet resolved this feedback"
 	return &model.Event{
 		Timestamp: latest,
 		Author:    "github-review",

@@ -3,7 +3,6 @@
 | ID | Issue | Severity |
 |----|-------|----------|
 | F | A newly pinned PR produces no notification on its first appearance | Low |
-| K | A review thread the author has replied to as mitigated still counts as the author's move | Medium |
 
 ## F. A newly pinned PR produces no notification on its first appearance
 
@@ -34,32 +33,4 @@ appearing in the rendered document (with its 📌 marker), not by a toast.
 - Accept it: the rendered document is the record of what is tracked, and the
   pin/unpin command already reports success at the CLI, so the operator has
   immediate confirmation the pin took without needing a toast.
-
-## K. A review thread the author has replied to as mitigated still counts as the author's move
-
-**Severity**: Medium (it keeps PRs in Awaiting Our Action that are waiting on the
-reviewer, which is the table the operator trusts to mean "your move")
-
-A reviewer leaves soft requests for changes, the author accepts and makes them and
-replies on each thread saying so, and the reviewer has not yet come back to
-re-review. Reviewers conventionally resolve their own threads when they re-review,
-so those threads stay unresolved, and the ball is with the reviewer. The tool
-cannot tell this from feedback nobody has answered: a submitter PR with any
-unresolved thread is placed as the author's move (TDD 4.9), and the model judging
-the trail sees only a count and summary of unresolved threads, never whether the
-author has since replied. The batched thread read takes only the first comment of
-each thread (`comments(first:1)`), so a reply is not acquired at all.
-
-The one existing way out is a re-review request, which hands the move back to the
-reviewer (TDD 4.9b); an author who replies without re-requesting stays stuck.
-
-**Mitigation options**:
-- Read the last comment of each thread as well as the first, and treat a thread
-  whose most recent comment is the author's as answered: not the author's move,
-  though still unresolved. Deterministic, and consistent with how 4.9b reads the
-  trail.
-- Pass the thread's replies to the model and let it judge whether the reply claims
-  the feedback was addressed. Catches a reply that asks a question instead, at the
-  cost of a judgment where a fact is available (the last speaker).
-- Accept it: the reviewer re-requesting review is the intended signal.
 
