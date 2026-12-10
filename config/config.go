@@ -202,6 +202,21 @@ func DefaultStorePath() string {
 	return filepath.Join(schedule.UserDataDir(), StoreFileName)
 }
 
+// StorePathFromEnv resolves the store path from the environment alone:
+// GSB_STORE_PATH, else GSB_DATA_DIR joined with the store file name, else the
+// platform default. The pipeline and the standalone --pin/--unpin mutations
+// (which load no full config) both resolve through it, so the two can never
+// disagree about which store they act on.
+func StorePathFromEnv(getenv func(string) string) string {
+	if v := getenv(EnvStorePath); v != "" {
+		return v
+	}
+	if v := getenv(EnvDataDir); v != "" {
+		return filepath.Join(v, StoreFileName)
+	}
+	return DefaultStorePath()
+}
+
 // DefaultOutputPath returns the default rendered-document path.
 func DefaultOutputPath() string {
 	return filepath.Join(schedule.UserDataDir(), OutputFileName)
@@ -454,12 +469,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// The data directory relocates both artifacts at once; the individual path
 	// overrides below still take precedence over it.
+	c.StorePath = StorePathFromEnv(getenv)
 	if v := getenv(EnvDataDir); v != "" {
-		c.StorePath = filepath.Join(v, StoreFileName)
 		c.OutputPath = filepath.Join(v, OutputFileName)
-	}
-	if v := getenv(EnvStorePath); v != "" {
-		c.StorePath = v
 	}
 	if v := getenv(EnvOutputPath); v != "" {
 		c.OutputPath = v

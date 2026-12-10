@@ -352,3 +352,15 @@ func TestLoadGraphQLSettings(t *testing.T) {
 		t.Errorf("overrides: search=%v batch=%d", c.GraphQLSearch, c.GraphQLBatchSize)
 	}
 }
+
+func TestStorePathFromEnvPrecedence(t *testing.T) {
+	if got := StorePathFromEnv(fakeEnv(map[string]string{EnvDataDir: "/d"})); got != "/d/"+StoreFileName {
+		t.Errorf("data dir: got %q", got)
+	}
+	if got := StorePathFromEnv(fakeEnv(map[string]string{EnvDataDir: "/d", EnvStorePath: "/s.yaml"})); got != "/s.yaml" {
+		t.Errorf("store path must win: got %q", got)
+	}
+	if got := StorePathFromEnv(fakeEnv(nil)); got != DefaultStorePath() {
+		t.Errorf("default: got %q", got)
+	}
+}

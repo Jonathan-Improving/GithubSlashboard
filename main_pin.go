@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -21,19 +22,15 @@ import (
 // indefinitely — a wedged store reports "busy, retry" instead.
 const cliLockWait = 30 * time.Second
 
-// resolveStorePath resolves the store path for a standalone mutation using the
-// same flag > env > default precedence as the pipeline, without requiring the
-// full config (which mandates a GitHub token a pin edit does not need). An
-// explicit -store flag wins; otherwise GSB_STORE_PATH; otherwise the
-// platform-resolved default.
+// resolveStorePath resolves the store path for a standalone mutation without
+// the full config (which mandates a GitHub token a pin edit does not need). An
+// explicit -store flag wins; otherwise the environment resolves it exactly as
+// the pipeline does (config.StorePathFromEnv).
 func resolveStorePath(flagStore string) string {
 	if flagStore != "" {
 		return flagStore
 	}
-	if env := os.Getenv(config.EnvStorePath); env != "" {
-		return env
-	}
-	return config.DefaultStorePath()
+	return config.StorePathFromEnv(os.Getenv)
 }
 
 // runPin parses the pin target, then reads → mutates → writes the store under
@@ -50,7 +47,7 @@ func runPin(storePath, target string, log *slog.Logger) int {
 
 	lock, err := store.AcquireWait(storePath, cliLockWait)
 	if err != nil {
-		log.Error("cannot acquire store lock", "err", err, "hint", "store busy, retry")
+		logLockFailure(log, err)
 		return 1
 	}
 	defer lock.Release()
@@ -90,7 +87,7 @@ func runUnpin(storePath, target string, log *slog.Logger) int {
 
 	lock, err := store.AcquireWait(storePath, cliLockWait)
 	if err != nil {
-		log.Error("cannot acquire store lock", "err", err, "hint", "store busy, retry")
+		logLockFailure(log, err)
 		return 1
 	}
 	defer lock.Release()
@@ -161,4 +158,15 @@ func parseRepoNumber(s string) (repo string, number int, err error) {
 		return "", 0, fmt.Errorf("number must be positive, got %d", number)
 	}
 	return repo, number, nil
+}
+
+// logLockFailure reports why a standalone mutation could not take the store
+// lock. Only genuine contention earns the "retry" hint; any other failure (a
+// missing data directory, a permissions error) is not cured by retrying.
+func logLockFailure(log *slog.Logger, err error) {
+	if errors.Is(err, store.ErrLockBusy) {
+		log.Error("cannot acquire store lock", "err", err, "hint", "store busy, retry")
+		return
+	}
+	log.Error("cannot acquire store lock", "err", err)
 }

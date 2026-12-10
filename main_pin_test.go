@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/Jonathan-Improving/githubslashboard/config"
 	"github.com/Jonathan-Improving/githubslashboard/model"
 	"github.com/Jonathan-Improving/githubslashboard/store"
 )
@@ -103,5 +108,39 @@ func TestRunUnpinRemovesOnlyPin(t *testing.T) {
 	// Malformed target exits non-zero.
 	if code := runUnpin(sp, "bad", quietLog()); code == 0 {
 		t.Error("malformed --unpin target must exit non-zero")
+	}
+}
+
+// A pin edit must act on the same store the pipeline does: GSB_DATA_DIR
+// relocates it for both (P.4).
+func TestResolveStorePathHonoursDataDirLikePipeline(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GSB_STORE_PATH", "")
+	t.Setenv("GSB_DATA_DIR", dir)
+	want := filepath.Join(dir, config.StoreFileName)
+	if got := resolveStorePath(""); got != want {
+		t.Errorf("resolveStorePath = %q, want %q", got, want)
+	}
+	if got := resolveStorePath("/flag/prs.yaml"); got != "/flag/prs.yaml" {
+		t.Errorf("-store flag must win, got %q", got)
+	}
+	t.Setenv("GSB_STORE_PATH", "/env/prs.yaml")
+	if got := resolveStorePath(""); got != "/env/prs.yaml" {
+		t.Errorf("GSB_STORE_PATH must beat GSB_DATA_DIR, got %q", got)
+	}
+}
+
+// Only real contention earns the retry hint; a missing directory does not.
+func TestLogLockFailureHintOnlyForContention(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	logLockFailure(log, store.ErrLockBusy)
+	if !strings.Contains(buf.String(), "retry") {
+		t.Errorf("busy lock should hint retry: %s", buf.String())
+	}
+	buf.Reset()
+	logLockFailure(log, fmt.Errorf("open: %w", os.ErrNotExist))
+	if strings.Contains(buf.String(), "retry") {
+		t.Errorf("non-contention failure must not hint retry: %s", buf.String())
 	}
 }
