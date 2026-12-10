@@ -15,7 +15,7 @@ change in front of you.
 | 5 | Stale determination | 5.1 – 5.5 |
 | 6 | Provider / LLM hand-off | 6.1 – 6.20 |
 | 7 | Execution & portability | 7.1 – 7.2 |
-| 8 | Issue tracking | 8.1 – 8.17 |
+| 8 | Issue tracking | 8.1 – 8.19 |
 | 9 | Notification hook | 9.1 – 9.16 |
 
 ## Configurable constants referenced below
@@ -1355,6 +1355,16 @@ and an issue with no conversation is never sent to the model.
   across both tables
 - **And** the Awaiting Our Action table has no Action column, since every row in
   it is awaiting us and the cell would only repeat the heading
+
+### 8.19 An issue's labels are shown in its row, each marked with its colour
+- **Given** an issue with one or more GitHub labels
+- **When** the document is rendered
+- **Then** every issue table shows the labels in a Labels column, in GitHub's
+  order, each as the coloured dot nearest its label colour followed by its name
+  in italics
+- **And** a label added or removed upstream shows on the next run, even for an
+  issue the tool does not re-crawl
+- **And** an issue with no labels shows a dash
 
 ---
 

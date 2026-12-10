@@ -77,22 +77,22 @@ _Last Updated: 2026-05-14 09:30:00 UTC_
 
 ## 📌 Assigned (1)
 
-| Repo | Issue | Title | Created | Age | Updated | Status |
-|------|-------|-------|---------|-----|---------|--------|
-| acme/api-gateway | [#311](https://github.com/acme/api-gateway/issues/311) | Rate limiter drops requests after config reload | 2026-05-04 | 9d | 1d | ⏳ reproduction steps confirmed, fix is ours |
+| Repo | Issue | Title | Labels | Created | Age | Updated | Status |
+|------|-------|-------|--------|---------|-----|---------|--------|
+| acme/api-gateway | [#311](https://github.com/acme/api-gateway/issues/311) | Rate limiter drops requests after config reload | 🔴 *bug 🐞* 🔵 *rate-limiting* | 2026-05-04 | 9d | 1d | ⏳ reproduction steps confirmed, fix is ours |
 
 ## ✍ Authored (2)
 
-| Repo | Issue | Title | Created | Age | Updated | Status |
-|------|-------|-------|---------|-----|---------|--------|
-| acme/widget-service | [#140](https://github.com/acme/widget-service/issues/140) | Timeouts under sustained burst load | 2026-04-22 | 22d | 3d | 🔺 ❓ maintainer asked for a flame graph |
-| acme/api-gateway | [#305](https://github.com/acme/api-gateway/issues/305) | Support weighted round-robin upstreams | 2026-04-29 | 15d | 15d | no engagement yet |
+| Repo | Issue | Title | Labels | Created | Age | Updated | Status |
+|------|-------|-------|--------|---------|-----|---------|--------|
+| acme/widget-service | [#140](https://github.com/acme/widget-service/issues/140) | Timeouts under sustained burst load | 🔴 *bug 🐞* 🟠 *performance* | 2026-04-22 | 22d | 3d | 🔺 ❓ maintainer asked for a flame graph |
+| acme/api-gateway | [#305](https://github.com/acme/api-gateway/issues/305) | Support weighted round-robin upstreams | 🟢 *enhancement* | 2026-04-29 | 15d | 15d | no engagement yet |
 
 ## 💬 Participating (1)
 
-| Repo | Issue | Title | Created | Age | Updated | Status |
-|------|-------|-------|---------|-----|---------|--------|
-| acme/billing | [#88](https://github.com/acme/billing/issues/88) | Invoice PDF renders blank on Safari | 2026-04-14 | 30d | 6d | ⏳ waiting on a fix upstream in the renderer |
+| Repo | Issue | Title | Labels | Created | Age | Updated | Status |
+|------|-------|-------|--------|---------|-----|---------|--------|
+| acme/billing | [#88](https://github.com/acme/billing/issues/88) | Invoice PDF renders blank on Safari | 🔴 *bug 🐞* 🟣 *frontend* | 2026-04-14 | 30d | 6d | ⏳ waiting on a fix upstream in the renderer |
 
 ## ☠ Stale (1)
 
@@ -102,9 +102,9 @@ _None._
 
 ### ✍ Authored (1)
 
-| Repo | Issue | Title | Created | Age | Updated | Reason |
-|------|-------|-------|---------|-----|---------|--------|
-| acme/legacy-importer | [#19](https://github.com/acme/legacy-importer/issues/19) | Document the CSV dialect we accept | 2025-10-26 | 200d | 180d | 🕰️ no interest since the initial reply |
+| Repo | Issue | Title | Labels | Created | Age | Updated | Reason |
+|------|-------|-------|--------|---------|-----|---------|--------|
+| acme/legacy-importer | [#19](https://github.com/acme/legacy-importer/issues/19) | Document the CSV dialect we accept | 🔵 *documentation* | 2025-10-26 | 200d | 180d | 🕰️ no interest since the initial reply |
 
 ### 💬 Participating (0)
 
@@ -118,13 +118,13 @@ _None._
 
 ### ✍ Authored (1)
 
-| Repo | Issue | Title | Closed | Outcome | Notes |
-|------|-------|-------|--------|---------|-------|
-| acme/widget-service | [#131](https://github.com/acme/widget-service/issues/131) | Add a health endpoint for readiness probes | 2026-04-09 | 🚪 CLOSED / ✅ completed | ✅ shipped and verified in staging |
+| Repo | Issue | Title | Labels | Closed | Outcome | Notes |
+|------|-------|-------|--------|--------|---------|-------|
+| acme/widget-service | [#131](https://github.com/acme/widget-service/issues/131) | Add a health endpoint for readiness probes | 🟢 *enhancement* | 2026-04-09 | 🚪 CLOSED / ✅ completed | ✅ shipped and verified in staging |
 
 ### 💬 Participating (1)
 
-| Repo | Issue | Title | Closed | Outcome | Notes |
-|------|-------|-------|--------|---------|-------|
-| acme/docs-site | [#57](https://github.com/acme/docs-site/issues/57) | Typo in the deployment guide | 2026-03-13 | 🚪 CLOSED / 🚫 not_planned | 🚫 guide is being rewritten instead |
+| Repo | Issue | Title | Labels | Closed | Outcome | Notes |
+|------|-------|-------|--------|--------|---------|-------|
+| acme/docs-site | [#57](https://github.com/acme/docs-site/issues/57) | Typo in the deployment guide | 🔵 *documentation* | 2026-03-13 | 🚪 CLOSED / 🚫 not_planned | 🚫 guide is being rewritten instead |
 

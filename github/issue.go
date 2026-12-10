@@ -108,6 +108,7 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 				// before the role set changed is not carried forever.
 				carried := old
 				carried.Role = iss.Role
+				carried.Labels = iss.Labels
 				carried.GitHubClosed = true
 				out = append(out, carried)
 				continue
@@ -136,6 +137,7 @@ func (c *Client) FetchIssues(ctx context.Context, prior map[string]model.Issue, 
 			carried := prior[k]
 			carried.Role = iss.Role
 			carried.PlanningStatus = iss.PlanningStatus
+			carried.Labels = iss.Labels
 			carried.GitHubClosed = false
 			carried.Carried = true
 			out = append(out, carried)
@@ -227,6 +229,11 @@ func issueFromSearch(issue *gh.Issue, role model.IssueRole) (model.Issue, error)
 		CommentCount: issue.GetComments(),
 		// updated_at feeds the activity gate at no extra request.
 		SearchUpdated: issue.GetUpdatedAt().Time,
+	}
+	for _, l := range issue.Labels {
+		if name := strings.TrimSpace(l.GetName()); name != "" {
+			iss.Labels = append(iss.Labels, model.IssueLabel{Name: name, Color: l.GetColor()})
+		}
 	}
 	if strings.EqualFold(issue.GetState(), "closed") {
 		iss.GitHubClosed = true

@@ -30,6 +30,12 @@ type Issue struct {
 	// successful read, so unknown is never recorded as none.
 	PlanningStatus string `yaml:"planning_status,omitempty" json:"planning_status,omitempty"`
 
+	// Labels are the issue's current GitHub labels, in GitHub's order, read
+	// from the search on every run (a carried record is refreshed too), so the
+	// rendered Labels column never lags the issue. Persisted because the
+	// Markdown is a pure render of the store.
+	Labels []IssueLabel `yaml:"labels,omitempty" json:"labels,omitempty"`
+
 	// PriorPlanningStatus is the stored PlanningStatus this run started from,
 	// carried so the notification hook can state what moved. Run-local; never
 	// persisted.
@@ -99,6 +105,13 @@ type Issue struct {
 	// ProseHeldBack mirrors model.PR's field: non-nil when only the companion
 	// note or emoji differs from the prior stored record (TDD 9.9).
 	ProseHeldBack *ProseChange `yaml:"-" json:"-"`
+}
+
+// IssueLabel is one GitHub label on an issue: its name and its colour as
+// GitHub stores it, six hex digits without a leading '#'.
+type IssueLabel struct {
+	Name  string `yaml:"name" json:"name"`
+	Color string `yaml:"color,omitempty" json:"color,omitempty"`
 }
 
 // Key uniquely identifies an issue across the tracked set and the store. It

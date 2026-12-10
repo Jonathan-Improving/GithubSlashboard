@@ -170,15 +170,15 @@ func writeOpenIssueTable(b *strings.Builder, heading string, issues []model.Issu
 	}
 	// The Awaiting Our Action table omits the Action column: every row in it is
 	// awaiting us, so the cell would only repeat the heading (TDD 8.18).
-	hdr, sep := "| Repo | Issue | Title | Created | Age | Updated | ", "|------|-------|-------|---------|-----|---------|"
+	hdr, sep := "| Repo | Issue | Title | Labels | Created | Age | Updated | ", "|------|-------|-------|--------|---------|-----|---------|"
 	if showAction {
 		hdr, sep = hdr+"Action | ", sep+"--------|"
 	}
 	b.WriteString(hdr + lastCol + " |\n")
 	b.WriteString(sep + "--------|\n")
 	for _, i := range issues {
-		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | ",
-			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title),
+		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s | ",
+			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title), labelsCell(i.Labels),
 			i.Created.Format(dateLayout), age(now, i.Created), updated(now, i.LastActivity)))
 		if showAction {
 			b.WriteString(issueActionCell(i) + " | ")
@@ -217,11 +217,11 @@ func writeClosedIssueTable(b *strings.Builder, heading string, issues []model.Is
 		b.WriteString("_None._\n\n")
 		return
 	}
-	b.WriteString("| Repo | Issue | Title | Closed | Outcome | Notes |\n")
-	b.WriteString("|------|-------|-------|--------|---------|-------|\n")
+	b.WriteString("| Repo | Issue | Title | Labels | Closed | Outcome | Notes |\n")
+	b.WriteString("|------|-------|-------|--------|--------|---------|-------|\n")
 	for _, i := range issues {
-		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s |\n",
-			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title),
+		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s |\n",
+			escapePipes(i.Repo), issueNumLink(i), escapePipes(i.Title), labelsCell(i.Labels),
 			dateOrDash(i.ClosedAt), issueOutcome(i), issueNoteCell(i)))
 	}
 	b.WriteString("\n")

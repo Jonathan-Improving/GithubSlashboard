@@ -22,17 +22,22 @@ const searchPageSize = 100
 // It aborts acquisition rather than falling back (ANTI-PATTERNS #11, TDD 1.26).
 var errIncompleteSearch = errors.New("incomplete search results")
 
+// issueLabelLimit is the most labels read per issue from a GraphQL search; it
+// is the GraphQL connection's page size, well above any label set an issue
+// carries in practice.
+const issueLabelLimit = 25
+
 // searchQuery is one page of a GraphQL search. Pull requests and issues map
 // onto the fields the REST search returns, so both read paths share one
 // mapping into the model.
-const searchQuery = `query($q:String!,$first:Int!,$cursor:String){
+var searchQuery = `query($q:String!,$first:Int!,$cursor:String){
   search(query:$q,type:ISSUE,first:$first,after:$cursor){
     issueCount
     pageInfo{ hasNextPage endCursor }
     nodes{
       __typename
       ... on PullRequest{ number title url createdAt updatedAt state mergedAt closedAt }
-      ... on Issue{ number title url createdAt updatedAt state stateReason closedAt comments{ totalCount } }
+      ... on Issue{ number title url createdAt updatedAt state stateReason closedAt comments{ totalCount } labels(first:` + fmt.Sprint(issueLabelLimit) + `){ nodes{ name color } } }
     }
   }
 }`
@@ -51,6 +56,12 @@ type searchNode struct {
 	Comments    struct {
 		TotalCount int `json:"totalCount"`
 	} `json:"comments"`
+	Labels struct {
+		Nodes []struct {
+			Name  string `json:"name"`
+			Color string `json:"color"`
+		} `json:"nodes"`
+	} `json:"labels"`
 }
 
 type searchData struct {
@@ -178,6 +189,9 @@ func (n searchNode) asIssue() *gh.Issue {
 	}
 	if n.ClosedAt != nil {
 		issue.ClosedAt = &gh.Timestamp{Time: *n.ClosedAt}
+	}
+	for _, l := range n.Labels.Nodes {
+		issue.Labels = append(issue.Labels, &gh.Label{Name: gh.String(l.Name), Color: gh.String(l.Color)})
 	}
 	if n.Typename == "PullRequest" {
 		issue.PullRequestLinks = &gh.PullRequestLinks{}

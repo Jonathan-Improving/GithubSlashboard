@@ -272,6 +272,7 @@ them, and vice versa (TDD 2.5).
 | `action` | `action` (issue) | no | Present iff `bucket: open`. |
 | `close_reason` | `close_reason` (issue) | no | Present iff `bucket: closed`; GitHub's `state_reason`. |
 | `planning_status` | `string` | no | The issue's own status as GitHub shows it (Backlog, Todo, In progress, In review), read for an open issue. Absent when the issue has none, or none has been read yet. A status that could not be read this run keeps the stored value (TDD 8.13). Not a Projects v2 board's Status field. |
+| `labels` | list of `{name: string, color: string}` | no | The issue's current GitHub labels, in GitHub's order; `color` is GitHub's six hex digits without `#`. Refreshed from the search on every run, a carried record included. Absent when the issue has none. Rendered as the Labels column, each label as its colour's nearest dot and its name in italics. |
 | `priority` | `priority` | yes | Inferred urgency. |
 | `companion` | `string` | no | Inferred note, 3–14 words (config bounds). Absent when the issue had no conversation to judge (TDD 8.3) or judgment was unavailable. |
 | `emoji` | `string` | no | Model-inferred single-glyph summary prefixing the note cell. Absent whenever `companion` is. |

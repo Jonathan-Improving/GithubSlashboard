@@ -356,10 +356,10 @@ func TestStaleIssuesSortByLastActivity(t *testing.T) {
 
 func TestStaleIssueTableShape(t *testing.T) {
 	md := Render(nil, sampleIssues(), nil, "x", issueNow)
-	if !strings.Contains(md, "| Repo | Issue | Title | Created | Age | Updated | Action | Reason |") {
+	if !strings.Contains(md, "| Repo | Issue | Title | Labels | Created | Age | Updated | Action | Reason |") {
 		t.Errorf("stale issue table header missing or wrong shape\n%s", md)
 	}
-	if !strings.Contains(md, "| Repo | Issue | Title | Created | Age | Updated | Action | Status |") {
+	if !strings.Contains(md, "| Repo | Issue | Title | Labels | Created | Age | Updated | Action | Status |") {
 		t.Errorf("active issue table header missing the Updated column\n%s", md)
 	}
 }
@@ -387,7 +387,7 @@ func TestIssueActionColumn(t *testing.T) {
 		}
 	}
 	md := Render(nil, sampleIssues(), nil, "x", issueNow)
-	if !strings.Contains(md, "| Repo | Issue | Title | Closed | Outcome | Notes |") || strings.Contains(md, "Closed | Action") {
+	if !strings.Contains(md, "| Repo | Issue | Title | Labels | Closed | Outcome | Notes |") || strings.Contains(md, "Closed | Action") {
 		t.Errorf("closed issue table must not gain an Action column\n%s", md)
 	}
 }
